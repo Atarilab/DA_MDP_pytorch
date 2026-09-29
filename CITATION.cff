@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+title: "DA-MDP PyTorch"
+message: "If you use these algorithms, please cite the DA-MDP paper. See README.md for the RSL-RL foundation."
+type: software
+version: 0.1.0
+license: BSD-3-Clause
+repository-code: "https://github.com/Atarilab/DA_MDP_pytorch"
+authors:
+  - family-names: Sanokowski
+    given-names: Sebastian
+preferred-citation:
+  type: article
+  title: "Diffusion-Augmented Markov Decision Processes for Maximum Entropy Reinforcement Learning"
+  authors:
+    - family-names: Sanokowski
+      given-names: Sebastian
+    - family-names: Patil
+      given-names: Kaustubh
+  journal: "arXiv"
+  year: 2025
+  doi: "10.48550/arXiv.2512.02019"
+  url: "https://arxiv.org/abs/2512.02019"

@@ -1,0 +1,120 @@
+# DMC DA-MDP:PPO with the executable-DMERL Langevin kernel.
+# Task, discount mode, transition-coefficient convention, and run identifiers
+# are supplied by the benchmark manifest.
+
+runner:
+  class_name: OnPolicyRunner
+  num_steps_per_env: 64
+  # 762 * 64 * 1024 = 49,938,432 environment steps (strictly <= 50M).
+  max_iterations: 762
+  seed: 1
+  init_at_random_ep_len: true
+  log_interval_percent: 2.0
+  obs_groups: {"policy": ["policy"], "critic": ["policy"]}
+  save_interval: 10
+  experiment_name: dmc_da_mdp_ppo_dmerl_hlgauss
+  run_name: ""
+  logger: tensorboard
+  neptune_project: null
+  wandb_project: da_mdp_pytorch
+
+  env:
+    kind: mujoco_playground
+    factory: my_mjlab_envs:make_env
+    task_id: PendulumSwingup
+    impl: warp
+    num_envs: 1024
+
+  policy:
+    class_name: DiffusionActorCritic
+    dmerl_architecture: true
+    dmerl_actor_layer_norm: true
+    dmerl_duplicate_raw_latent: true
+    activation: gelu
+    actor_obs_normalization: true
+    critic_obs_normalization: true
+    actor_latent_normalization: true
+    critic_latent_normalization: true
+    normalization_epsilon: 1.0e-8
+    actor_hidden_dims: [256, 256, 256]
+    critic_hidden_dims: [512, 512]
+    diffusion_steps: 8
+    prior_std: 2.5
+    sde_formulation: dmerl_langevin
+    # Use the exact released DA:RePPO cosine schedule for a controlled
+    # cross-method comparison.
+    dt: 0.125
+    dt_schedule: released_cosine
+    normalize_dt: true
+    friction: 1.0
+    learn_dt: false
+    per_step_dt: false
+    learn_friction: true
+    per_step_friction: false
+    learn_eta: false
+    reuse_terminal_diffusion_coefficient: true
+    use_shared_transition_coefficient: false
+    final_action_clip: 1.0
+    final_action_transform: tanh_clip
+    learn_destination: false
+    num_time_frequencies: 32
+    control_output_clip: 1.0e4
+    value_output_type: hl_gauss
+    # Retain the requested higher-resolution critic (paper runs used 151).
+    num_critic_bins: 301
+    vmin: -100.0
+    vmax: 200.0
+    critic_auxiliary_heads: true
+    # Automatic temperature tuning starts from the shared DA-MDP value and is
+    # floored away from zero after every optimizer step.
+    init_alpha_temp: 0.01
+    min_alpha_temp: 1.0e-20
+    init_alpha_kl: 0.1
+
+  algorithm:
+    class_name: DAMDPPPO
+    learning_rate: 0.0003
+    num_learning_epochs: 12
+    num_mini_batches: 64
+    # Environment-time runs use 0.99 once per real environment transition;
+    # the manifest explicitly restores 0.999 for the released discount mode.
+    gamma: 0.99
+    lam: 0.98
+    discount_mode: environment_time
+    clip_param: 0.2
+    value_loss_coef: 0.5
+    max_grad_norm: 0.5
+    schedule: fixed
+    desired_kl: 0.01
+    normalize_advantage_per_mini_batch: false
+    temperature: 0.01
+    temperature_lr: 0.0003
+    entropy_coef: 0.0
+    update_entropy_lagrangian: true
+    # Backward-compatible alias for log-coordinate updates of every enabled
+    # positive dual, including the optional KL multiplier; still uses Adam.
+    use_log_temperature_dual_loss: false
+    # Preferred generic spelling for new configurations.
+    use_log_dual_loss: true
+    # DA:PPO Mode 1: insert the current path cost into the stopped advantage
+    # and update the forward kernel from unmasked fresh current-policy samples.
+    entropy_actor_loss_mode: soft_advantage_fresh_forward
+    # Centering-only uses a unit scale, so this matters only when advantage
+    # standard-deviation normalization is enabled.
+    scale_entropy_loss_by_advantage_std: true
+    update_kl_lagrangian: false
+    kl_bound: 0.04
+    kl_scope: chain
+    # Resolve to -8 times all policy coordinates, including action chunks.
+    target_entropy: null
+    target_entropy_factor: -6.0
+    target_entropy_prior_std: 2.5
+    critic_loss_type: hl_gauss
+    critic_auxiliary_loss_coef: 0.05
+    auxiliary_loss_alpha: 0.95
+    auxiliary_reward_weight: 1.0
+    auxiliary_feature_weight: 1.0
+    normalize_rewards: false
+    reward_norm_clip: null
+    rnd_cfg: null
+    symmetry_cfg: null

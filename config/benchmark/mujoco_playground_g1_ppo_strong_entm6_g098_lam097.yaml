@@ -1,0 +1,131 @@
+# Strong historical HumanoidWalk PPO config transferred to the approved G1 setup.
+# One run: K=8, seed=1; 764 * 1024 * 64 = 50,069,504 environment steps.
+# gamma=0.98, lambda=0.97, critic bounds [-30,25]; historical 301 bins retained.
+# Requested entropy target factor -6; historical automatic log-dual settings retained.
+# Explicit corrected Mode 3 replaces the historical on_policy name.
+# released_cosine is the current alias of the historical dime_cosine schedule.
+# Periodic deterministic evaluation and retained checkpoints are specified in
+runner:
+  class_name: OnPolicyRunner
+  num_steps_per_env: 64
+  max_iterations: 764
+  seed: 1
+  init_at_random_ep_len: true
+  log_interval_percent: 2.0
+  obs_groups:
+    policy:
+    - policy
+    critic:
+    - policy
+  save_interval: 10
+  experiment_name: g1_ppo_strong_entm6_g098_lam097_k8
+  run_name: ''
+  logger: tensorboard
+  neptune_project: null
+  wandb_project: null
+  env:
+    kind: mujoco_playground
+    factory: my_mjlab_envs:make_env
+    task_id: G1JoystickFlatTerrain
+    impl: warp
+    num_envs: 1024
+    episode_length: 1000
+    action_repeat: 1
+    action_transform: none
+    use_domain_randomization: false
+    playground_config_overrides:
+      push_config:
+        enable: false
+        interval_range:
+        - 5.0
+        - 10.0
+        magnitude_range:
+        - 0.0
+        - 0.0
+  policy:
+    class_name: DiffusionActorCritic
+    dmerl_architecture: true
+    dmerl_actor_layer_norm: true
+    dmerl_duplicate_raw_latent: true
+    activation: gelu
+    actor_obs_normalization: true
+    critic_obs_normalization: true
+    actor_latent_normalization: true
+    critic_latent_normalization: true
+    normalization_epsilon: 0.01
+    actor_hidden_dims:
+    - 512
+    - 512
+    - 512
+    critic_hidden_dims:
+    - 1024
+    - 1024
+    diffusion_steps: 8
+    prior_std: 2.5
+    sde_formulation: dmerl_langevin
+    dt: 0.125
+    dt_schedule: released_cosine
+    dt_schedule_start: 0.125
+    dt_schedule_end: 0.02125
+    normalize_dt: true
+    friction: 1.0
+    learn_dt: false
+    per_step_dt: false
+    learn_eta: false
+    per_step_eta: true
+    reuse_terminal_diffusion_coefficient: true
+    use_shared_transition_coefficient: false
+    final_action_clip: 1.0
+    final_action_transform: tanh_clip
+    learn_destination: false
+    num_time_frequencies: 32
+    control_output_clip: 1.0e4
+    value_output_type: hl_gauss
+    num_critic_bins: 301
+    vmin: -30.0
+    vmax: 25.0
+    critic_auxiliary_heads: true
+    init_alpha_temp: 0.01
+    min_alpha_temp: 1.0e-20
+    init_alpha_kl: 0.1
+    action_chunk_size: 1
+    learn_friction: true
+    per_step_friction: false
+  algorithm:
+    class_name: DAMDPPPO
+    learning_rate: 0.0003
+    num_learning_epochs: 12
+    num_mini_batches: 64
+    gamma: 0.98
+    lam: 0.97
+    discount_mode: environment_time
+    clip_param: 0.2
+    value_loss_coef: 0.5
+    max_grad_norm: 0.5
+    schedule: fixed
+    desired_kl: 0.01
+    normalize_advantage_per_mini_batch: false
+    temperature: 0.01
+    temperature_lr: 0.0003
+    entropy_coef: 0.0
+    update_entropy_lagrangian: true
+    use_log_temperature_dual_loss: false
+    use_log_dual_loss: true
+    separate_entropy_loss: false
+    entropy_actor_loss_mode: separate_path_loss
+    scale_entropy_loss_by_advantage_std: true
+    update_kl_lagrangian: false
+    kl_bound: 0.04
+    kl_scope: chain
+    target_entropy: null
+    target_entropy_factor: -6.0
+    target_entropy_prior_std: 2.5
+    critic_loss_type: hl_gauss
+    critic_auxiliary_loss_coef: 0.05
+    auxiliary_loss_alpha: 0.95
+    auxiliary_reward_weight: 1.0
+    auxiliary_feature_weight: 1.0
+    normalize_rewards: false
+    reward_norm_clip: null
+    rnd_cfg: null
+    symmetry_cfg: null

@@ -1,0 +1,78 @@
+runner:
+  class_name: OnPolicyRunner
+  # General
+  num_steps_per_env: 64
+  max_iterations: 1500
+  seed: 1
+  init_at_random_ep_len: true
+  log_interval_percent: 2.0
+  # Observations
+  obs_groups: {"policy": ["policy"], "critic": ["policy"]}
+  # Logging
+  save_interval: 50
+  experiment_name: reppo_cheetahrun
+  run_name: ""
+  logger: tensorboard
+  neptune_project: null
+  wandb_project: da_mdp_pytorch_test
+
+  # MuJoCo Playground CheetahRun parameters. The repo-provided factory uses Playground Warp by default.
+  env:
+    kind: mujoco_playground
+    factory: my_mjlab_envs:make_env
+    task_id: CheetahRun
+    impl: warp
+    num_envs: 32
+
+  # Policy
+  policy:
+    class_name: ActorQ
+    activation: elu
+    actor_obs_normalization: true
+    critic_obs_normalization: true
+    actor_hidden_dims: [256, 256, 256]
+    critic_hidden_dims: [256, 256, 256]
+    # Critic distributional RL parameters
+    num_critic_bins: 201
+    vmin: -200.0
+    vmax: 200.0
+    # Action distribution
+    init_noise_std: 0.5
+    noise_std_type: "log"
+    state_dependent_std: true
+    distribution_type: "tanh"
+    action_lower_bound: -1.0
+    action_upper_bound: 1.0
+    # Temperature parameters
+    init_alpha_temp: 1.0
+    init_alpha_kl: 1.0
+
+  # Algorithm
+  algorithm:
+    class_name: REPPO
+    learning_rate: 0.0006
+    num_learning_epochs: 5
+    num_mini_batches: 8
+    gamma: 0.99
+    normalize_rewards: false
+    reward_norm_use_ema: true
+    reward_norm_ema_alpha: 0.01
+    reward_norm_gamma: null
+    reward_norm_eps: 1.0e-8
+    reward_norm_clip: null
+    lam: 0.95
+    max_grad_norm: 1.0
+    desired_kl: 0.1
+    target_entropy: -1.5
+    critic_loss_type: "mse" # hl_gauss, mse
+    use_tanh_entropy: true
+    tanh_entropy_num_samples: 1
+    interleave_actor_critic_updates: true
+    auto_value_range_tuning: false
+    value_range_update_interval: 1
+    value_range_ema_alpha: 0.05
+    value_range_std_multiplier: 3.0
+    value_range_min_half_span: 200.0
+
+    rnd_cfg: null
+    symmetry_cfg: null

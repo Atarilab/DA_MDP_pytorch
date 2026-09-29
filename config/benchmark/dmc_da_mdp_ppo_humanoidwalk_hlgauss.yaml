@@ -1,0 +1,109 @@
+# HumanoidWalk DA:PPO configuration for the qualitative diversity comparison.
+# It keeps DA:PPO's fixed positive temperature while using the Humanoid-tested
+# released cosine Langevin parameterization and the shared Humanoid critic width.
+
+runner:
+  class_name: OnPolicyRunner
+  num_steps_per_env: 64
+  # 763 * 64 * 1024 = 50,003,968 environment interactions.
+  max_iterations: 763
+  seed: 1
+  init_at_random_ep_len: true
+  log_interval_percent: 2.0
+  obs_groups: {"policy": ["policy"], "critic": ["policy"]}
+  save_interval: 10
+  experiment_name: dmc_da_mdp_ppo_humanoidwalk_hlgauss
+  run_name: ""
+  logger: wandb
+  neptune_project: null
+  wandb_project: da_mdp_humanoidwalk_ppo_wpo_diversity_20260818
+
+  env:
+    kind: mujoco_playground
+    factory: my_mjlab_envs:make_env
+    task_id: HumanoidWalk
+    impl: warp
+    num_envs: 1024
+    action_transform: none
+
+  policy:
+    class_name: DiffusionActorCritic
+    action_chunk_size: 1
+    dmerl_architecture: true
+    # Preserve the pre-LayerNorm architecture used by the source campaign.
+    dmerl_actor_layer_norm: false
+    dmerl_duplicate_raw_latent: true
+    activation: gelu
+    actor_obs_normalization: true
+    critic_obs_normalization: true
+    actor_latent_normalization: true
+    critic_latent_normalization: true
+    normalization_epsilon: 1.0e-2
+    actor_hidden_dims: [256, 256, 256]
+    critic_hidden_dims: [1024, 1024]
+    diffusion_steps: 8
+    prior_std: 2.5
+    sde_formulation: dmerl_langevin
+    dt: 0.125
+    dt_schedule: released_cosine
+    normalize_dt: true
+    friction: 1.0
+    learn_dt: false
+    per_step_dt: false
+    learn_friction: true
+    per_step_friction: false
+    learn_eta: false
+    reuse_terminal_diffusion_coefficient: true
+    use_shared_transition_coefficient: false
+    final_action_clip: 1.0
+    final_action_transform: tanh_clip
+    learn_destination: false
+    num_time_frequencies: 32
+    control_output_clip: 1.0e4
+    value_output_type: hl_gauss
+    num_critic_bins: 301
+    vmin: -100.0
+    vmax: 200.0
+    critic_auxiliary_heads: true
+    init_alpha_temp: 0.0002
+    min_alpha_temp: 1.0e-8
+    init_alpha_kl: 0.1
+
+  algorithm:
+    class_name: DAMDPPPO
+    learning_rate: 0.0003
+    num_learning_epochs: 12
+    num_mini_batches: 64
+    gamma: 0.99
+    lam: 0.98
+    discount_mode: environment_time
+    clip_param: 0.2
+    value_loss_coef: 0.5
+    max_grad_norm: 0.5
+    schedule: fixed
+    desired_kl: 0.01
+    normalize_advantage_per_mini_batch: false
+    temperature: 0.0002
+    temperature_lr: 0.0003
+    entropy_coef: 0.0
+    update_entropy_lagrangian: false
+    use_log_temperature_dual_loss: false
+    use_log_dual_loss: false
+    separate_entropy_loss: false
+    entropy_actor_loss_mode: on_policy
+    scale_entropy_loss_by_advantage_std: true
+    update_kl_lagrangian: false
+    kl_bound: 0.04
+    kl_scope: chain
+    target_entropy: null
+    target_entropy_factor: -8.0
+    target_entropy_prior_std: 2.5
+    critic_loss_type: hl_gauss
+    critic_auxiliary_loss_coef: 0.05
+    auxiliary_loss_alpha: 0.95
+    auxiliary_reward_weight: 1.0
+    auxiliary_feature_weight: 1.0
+    normalize_rewards: false
+    reward_norm_clip: null
+    rnd_cfg: null
+    symmetry_cfg: null

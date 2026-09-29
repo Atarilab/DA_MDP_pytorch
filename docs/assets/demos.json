@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "source_revision": "0e07fefbeb5ceed656e740dfdb971b17f9c341b1",
+  "release": "v0.1.0",
+  "demos": {
+    "stackcube": {
+      "algorithm": "DA:REPPO",
+      "config": "config/demos/stackcube_da_reppo.yaml",
+      "checkpoint": "stackcube_da_reppo.pt",
+      "sha256": "fcd4ad37040c81c7c6550f5c0d73db447aef161cd4585f0208592b3233577458",
+      "training_seed": 1,
+      "training_environment_steps": 50069504,
+      "saved_continuation_stage_limits": {
+        "max_iterations": 382,
+        "max_env_steps": null
+      },
+      "environment_seed": 10000,
+      "task_id": "StackCubeSymmetricTest-v1",
+      "policy_seeds": [
+        20000,
+        20005
+      ],
+      "eval_sampling": "ode",
+      "initial_block_yaw_degrees": null,
+      "selection": "Two successful rollouts selected to illustrate distinct modes; not an aggregate evaluation.",
+      "gif": "docs/assets/stackcube.gif"
+    },
+    "pusht": {
+      "algorithm": "DA:REPPO",
+      "config": "config/demos/pusht_da_reppo.yaml",
+      "checkpoint": "pusht_da_reppo.pt",
+      "sha256": "c8e591791cd832dc0d70eea96614cb0a433d7c44b63ab0cddb9d48ca20a94523",
+      "training_seed": 1,
+      "training_environment_steps": 200278016,
+      "saved_continuation_stage_limits": {
+        "max_iterations": 95,
+        "max_env_steps": 12451840
+      },
+      "environment_seed": 10000,
+      "task_id": "PushTSymmetricTest-v1",
+      "policy_seeds": [
+        20001,
+        20000
+      ],
+      "eval_sampling": "ode",
+      "initial_block_yaw_degrees": 192,
+      "selection": "Two successful rollouts selected to illustrate distinct modes; not an aggregate evaluation.",
+      "gif": "docs/assets/pusht.gif"
+    }
+  }
+}

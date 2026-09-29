@@ -1,0 +1,98 @@
+# Paper-VP TurningDoubleWell DA-MDP:PPO coefficient-indexing control.
+#
+# This run uses the paper's endpoint convention:
+#
+#   q(a^(k-1) | a^k) uses delta_k,
+#   p(a^k | a^(k-1)) uses delta_(k-1).
+#
+# Beta and Delta are fixed so this comparison isolates coefficient indexing
+# from the beta-collapse observed when the schedule was learned.
+
+runner:
+  class_name: OnPolicyRunner
+  num_steps_per_env: 32
+  max_iterations: 306
+  seed: 0
+  init_at_random_ep_len: false
+  log_interval_percent: 2.0
+  obs_groups: {"policy": ["policy"], "critic": ["policy"]}
+
+  save_interval: 50
+  experiment_name: da_mdp_ppo_turning_double_well_paper_vp_fixed_beta_mse_endpoint_advnorm
+  run_name: paper_vp_fixed_beta_temp002_mse_endpoint_advnorm_seed0
+  logger: wandb
+  neptune_project: null
+  wandb_project: da_mdp_pytorch
+
+  env:
+    kind: turning_double_well
+    factory: rsl_rl.env.turning_double_well:make_turning_double_well_env
+    num_envs: 1024
+    max_episode_length: 100
+    step_size: 1.0
+    reset_mode: random
+    well_height: 0.85
+    action_transform: bounded
+
+  policy:
+    class_name: DiffusionActorCritic
+    dmerl_architecture: true
+    dmerl_duplicate_raw_latent: false
+    activation: gelu
+    actor_obs_normalization: true
+    critic_obs_normalization: true
+    actor_latent_normalization: true
+    critic_latent_normalization: true
+    normalization_epsilon: 1.0e-8
+    actor_hidden_dims: [256, 256, 256]
+    critic_hidden_dims: [512, 512]
+    diffusion_steps: 8
+    prior_std: 2.7
+    sde_formulation: paper_vp
+    vp_beta_start: 0.1
+    vp_beta_end: 4.479691303
+    learn_vp_beta: false
+    vp_auto_dt: true
+    vp_total_time: 1.0
+    learn_vp_dt: false
+    vp_noise_scale: 2.7
+    use_shared_transition_coefficient: false
+    final_action_clip: 1.0
+    final_action_transform: tanh_clip
+    learn_destination: false
+    num_time_frequencies: 32
+    control_output_clip: 1.0e4
+    value_output_type: scalar
+    critic_auxiliary_heads: true
+    init_alpha_temp: 0.01
+    init_alpha_kl: 0.1
+
+  algorithm:
+    class_name: DAMDPPPO
+    learning_rate: 0.0006
+    temperature_lr: 0.0001
+    num_learning_epochs: 8
+    num_mini_batches: 64
+    gamma: 0.999
+    lam: 0.98
+    discount_mode: environment_time
+    clip_param: 0.2
+    value_loss_coef: 0.5
+    max_grad_norm: 0.5
+    schedule: fixed
+    desired_kl: 0.01
+    normalize_advantage_per_mini_batch: true
+    temperature: 0.02
+    entropy_coef: 0.0
+    update_entropy_lagrangian: false
+    target_entropy: null
+    target_entropy_prior_std: 3.0
+    critic_loss_type: mse
+    critic_auxiliary_loss_coef: 0.35
+    auxiliary_loss_alpha: 0.95
+    auxiliary_reward_weight: 1.0
+    auxiliary_feature_weight: 1.0
+    normalize_rewards: false
+    reward_norm_clip: null
+    rnd_cfg: null
+    symmetry_cfg: null

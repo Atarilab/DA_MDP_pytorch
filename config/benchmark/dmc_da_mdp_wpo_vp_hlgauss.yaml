@@ -1,0 +1,110 @@
+# DMC DA-MDP:WPO with the Paper VP Gaussian kernel. This configuration is the
+# controlled no-KL baseline for the detached Gaussian-Fisher experiment; the
+# manifest toggles gaussian_fisher_preconditioning while holding everything
+# else fixed.
+
+runner:
+  class_name: OnPolicyRunner
+  num_steps_per_env: 128
+  # 381 * 128 * 1024 = 49,938,432 environment interactions.
+  max_iterations: 381
+  seed: 1
+  init_at_random_ep_len: true
+  log_interval_percent: 2.0
+  obs_groups: {"policy": ["policy"], "critic": ["policy"]}
+  save_interval: 10
+  experiment_name: dmc_da_mdp_wpo_vp_hlgauss
+  run_name: ""
+  logger: tensorboard
+  neptune_project: null
+  wandb_project: da_mdp_pytorch
+
+  env:
+    kind: mujoco_playground
+    factory: my_mjlab_envs:make_env
+    task_id: PendulumSwingup
+    impl: warp
+    num_envs: 1024
+
+  policy:
+    class_name: DiffusionActorQ
+    dmerl_architecture: true
+    dmerl_duplicate_raw_latent: false
+    activation: gelu
+    actor_obs_normalization: true
+    critic_obs_normalization: true
+    actor_latent_normalization: true
+    critic_latent_normalization: false
+    normalization_epsilon: 1.0e-2
+    actor_hidden_dims: [512, 512, 512]
+    critic_hidden_dims: [512, 512]
+    diffusion_steps: 8
+    prior_std: 3.0
+    sde_formulation: paper_vp
+    # Genuine K+1 linear beta_0,...,beta_K initialization. Every endpoint is
+    # an independent learned parameter; no time step shares a beta.
+    vp_beta: null
+    vp_beta_start: 0.1
+    vp_beta_end: 1.0
+    learn_vp_beta: true
+    vp_auto_dt: true
+    vp_total_time: 1.0
+    vp_dt: null
+    learn_vp_dt: false
+    vp_noise_scale: 3.0
+    dt_schedule: explicit
+    reuse_terminal_diffusion_coefficient: false
+    use_shared_transition_coefficient: false
+    final_action_clip: 1.0
+    final_action_transform: tanh_clip
+    learn_destination: false
+    num_time_frequencies: 32
+    control_output_clip: 1.0e4
+    q_output_type: hl_gauss
+    num_critic_bins: 301
+    vmin: -100.0
+    vmax: 200.0
+    critic_auxiliary_heads: true
+    init_alpha_temp: 0.01
+    init_alpha_kl: 0.3
+
+  algorithm:
+    class_name: DAMDPWPO
+    learning_rate: 0.001
+    temperature_lr: 0.0006
+    lagrangian_lr: 0.0006
+    num_learning_epochs: 8
+    num_mini_batches: 64
+    gamma: 0.999
+    lam: 0.98
+    discount_mode: environment_time
+    value_loss_coef: 1.0
+    max_grad_norm: 0.5
+    schedule: fixed
+    desired_kl: 0.02
+    critic_loss_type: hl_gauss
+    normalize_advantage_per_mini_batch: false
+    target_entropy: null
+    target_entropy_factor: -8.0
+    target_entropy_prior_std: 3.0
+    # The Fisher comparison is not layered on a KL trust region. KL remains
+    # an analytic forward diagnostic through kl_bound/kl_scope.
+    kl_bound: 0.02
+    kl_scope: chain
+    actor_kl_clip_mode: value
+    consecutive_kl_direction: forward
+    update_entropy_lagrangian: true
+    update_kl_lagrangian: false
+    gaussian_fisher_preconditioning: false
+    fisher_delta_epsilon: 1.0e-6
+    fisher_variance_epsilon: 1.0e-6
+    fisher_diagonal_epsilon: 1.0e-8
+    fisher_correlation_epsilon: 1.0e-5
+    fisher_relative_damping: 1.0e-4
+    fisher_determinant_epsilon: 1.0e-8
+    fisher_max_preconditioner: 1.0e4
+    critic_auxiliary_loss_coef: 0.05
+    normalize_rewards: false
+    reward_norm_clip: null
+    rnd_cfg: null
+    symmetry_cfg: null

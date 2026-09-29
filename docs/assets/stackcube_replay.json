@@ -1,0 +1,47 @@
+{
+  "action_chunk_size": 1,
+  "backend": "maniskill3",
+  "checkpoint": "checkpoints/stackcube_da_reppo.pt",
+  "config": "config/demos/stackcube_da_reppo.yaml",
+  "environment_seed": 10000,
+  "eval_sampling": "ode",
+  "final_frame_behavior": "hold first success frame or final horizon frame; never show reset",
+  "mode_counts": {
+    "blue_on_red": 1,
+    "red_on_blue": 1
+  },
+  "policy_seeds": [
+    20000,
+    20005
+  ],
+  "samples": [
+    {
+      "environment_seed": 10000,
+      "episode_return_until_stop": 99.30973100662231,
+      "first_success_step": 30,
+      "initial_symmetrized_nearest_tie_count": 1,
+      "last_simulation_step": 30,
+      "mode": "blue_on_red",
+      "observation_adaptation": "none+symmetrize_nearest_cube_ties",
+      "policy_seed": 20000,
+      "success_once": true
+    },
+    {
+      "environment_seed": 10000,
+      "episode_return_until_stop": 87.11110019683838,
+      "first_success_step": 29,
+      "initial_symmetrized_nearest_tie_count": 1,
+      "last_simulation_step": 29,
+      "mode": "red_on_blue",
+      "observation_adaptation": "none+symmetrize_nearest_cube_ties",
+      "policy_seed": 20005,
+      "success_once": true
+    }
+  ],
+  "schema_version": 1,
+  "success_count": 2,
+  "success_rate": 1.0,
+  "task_id": "StackCubeSymmetricTest-v1",
+  "test_block_yaw_degrees": null,
+  "selection": "Two successful rollouts selected to illustrate distinct modes; not an aggregate evaluation."
+}

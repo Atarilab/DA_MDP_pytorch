@@ -1,0 +1,155 @@
+# CheetahRun DA:RePPO with the paper variance-preserving Gaussian kernel
+# and a terminal smooth-box action barrier. The environment receives a clipped
+# action, while the Q critic receives the raw terminal latent and directly
+# learns the smoothly lower-bounded task-plus-box return.
+runner:
+  class_name: OnPolicyRunner
+  num_steps_per_env: 64
+  # 763 * 64 * 1024 = 50,003,968 environment interactions.
+  max_iterations: 763
+  seed: 1
+  init_at_random_ep_len: true
+  log_interval_percent: 2.0
+  obs_groups: {policy: [policy], critic: [policy]}
+  save_interval: 25
+  experiment_name: dmc_cheetahrun_da_mdp_reppo_soft_box_vp_hlgauss
+  run_name: vp_softbox_k8_b0p5_3p0_uniform4_b1p2_entm6_kl004_floorauto_s1
+  logger: tensorboard
+  neptune_project: null
+  wandb_project: da_mdp_pytorch
+
+  env:
+    kind: mujoco_playground
+    factory: my_mjlab_envs:make_env
+    task_id: CheetahRun
+    impl: warp
+    num_envs: 1024
+
+  policy:
+    class_name: DiffusionActorQ
+    dmerl_architecture: true
+    # Paper VP already supplies the raw latent once to the control network.
+    dmerl_duplicate_raw_latent: false
+    activation: gelu
+    actor_obs_normalization: true
+    critic_obs_normalization: true
+    actor_latent_normalization: true
+    critic_latent_normalization: false
+    normalization_epsilon: 1.0e-8
+    actor_hidden_dims: [512, 512, 512]
+    critic_hidden_dims: [512, 512]
+    diffusion_steps: 8
+
+    prior_std: 0.5
+    sde_formulation: paper_vp
+    # Genuine K+1 beta_0,...,beta_K schedule. The paired reverse and forward
+    # kernels use distinct endpoint coefficients. With Delta=1/8, this gentle
+    # schedule retains substantially more signal than the failed 0.5->6.5
+    # arm and caps the terminal Euler coefficient at delta_K=3/8.
+    vp_beta: null
+    vp_beta_start: 0.5
+    vp_beta_end: 3.0
+    learn_vp_beta: false
+    vp_auto_dt: true
+    vp_total_time: 1.0
+    vp_dt: null
+    learn_vp_dt: false
+    # Null intentionally couples the VP noise scale to prior_std. Thus
+    # std[epsilon_k] = 0.5 * sqrt(beta_k / 8) in this K=8 configuration.
+    vp_noise_scale: null
+    dt_schedule: explicit
+    reuse_terminal_diffusion_coefficient: false
+    use_shared_transition_coefficient: false
+    learn_destination: false
+    learn_prior: false
+
+    final_action_clip: 1.0
+    final_action_transform: raw_clip
+    use_soft_box_action_barrier: true
+    soft_box_action_bound: 1.2
+    soft_box_action_temperature: 0.05
+    soft_box_action_penalty_coef: 0.05
+
+    num_time_frequencies: 32
+    control_output_clip: 10000.0
+    q_output_type: hl_gauss
+    num_critic_bins: 301
+    vmin: -200.0
+    vmax: 200.0
+    critic_auxiliary_heads: true
+    init_alpha_temp: 0.01
+    init_alpha_kl: 0.3
+
+  algorithm:
+    class_name: DAMDPREPPO
+    # Restore the successful Cheetah DA:RePPO optimizer scale. The
+    # previous stabilized soft-box arm used 3e-4 for the actor/critic and
+    # 3e-5 for temperature, which was unnecessarily conservative once the
+    # ill-scaled Langevin kernel is removed.
+    learning_rate: 0.001
+    critic_learning_rate: 0.001
+    temperature_lr: 0.0003
+    lagrangian_lr: 0.0003
+    # CUDA-only fused Adam and in-place compilation of the tensor-pure actor
+    # and critic submodules. The algorithm leaves both paths disabled on CPU.
+    use_fused_adam: true
+    compile_train_modules: true
+    # Avoid CUDA-Graph output-buffer reuse: the diffusion control output stays
+    # live while Q guidance is evaluated and the actor is called repeatedly.
+    compile_mode: default
+    num_learning_epochs: 8
+    num_mini_batches: 64
+    # Preserve K=8 rollout chains but train on four uniformly sampled rows per
+    # chain. Detached inverse-probability weights retain the full-row objective
+    # in expectation and halve the actor/critic row compute.
+    diffusion_timestep_sampling: uniform
+    num_sampled_diffusion_steps: 4
+    timestep_loss_second_moment_decay: 0.95
+    timestep_uniform_mix: 0.1
+    gamma: 0.99
+    lam: 0.97
+    discount_mode: environment_time
+    value_loss_coef: 1.0
+    max_grad_norm: 0.5
+    schedule: fixed
+    desired_kl: 0.1
+    critic_loss_type: hl_gauss
+    normalize_advantage_per_mini_batch: false
+
+    # DM-Control rewards are declared in [0, 1]. Resolve the shaped floor as
+    # reward_lower_bound - budget = -1 and apply a differentiable soft floor
+    # to task_reward - box_penalty. Entropy remains outside this floor.
+    bounded_shaped_reward_floor: auto
+    soft_box_reward_budget: 1.0
+    bounded_shaped_reward_smoothing: 0.05
+
+    # Intentionally retain the previous entropy target. For six-dimensional
+    # CheetahRun this gives H*=H[N(0,0.5^2 I)]-6*6=-31.645252 nats.
+    target_entropy: null
+    target_entropy_factor: -6.0
+    target_entropy_prior_std: null
+    # The compact prior and soft box require enough freedom to reach useful
+    # Cheetah actions; use the successful Cheetah bound instead of 0.02.
+    kl_bound: 0.04
+    kl_scope: chain
+    actor_kl_clip_mode: clipped
+    consecutive_kl_direction: forward
+    kl_estimator: analytic
+    kl_num_samples: 4
+    use_q_gradient_drift: true
+    reuse_current_reverse_kernel_evaluation: false
+    use_target_score_guidance: false
+    q_gradient_clip: 100.0
+    drift_output_clip: 10000.0
+    update_entropy_lagrangian: true
+    update_kl_lagrangian: true
+    use_log_dual_loss: true
+    forward_kernel_kl_mode: disabled
+    update_forward_kernel_kl_lagrangian: false
+
+    critic_auxiliary_loss_coef: 0.05
+    critic_auxiliary_alpha: 0.98
+    normalize_rewards: false
+    reward_norm_clip: null
+    rnd_cfg: null
+    symmetry_cfg: null

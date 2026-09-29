@@ -1,0 +1,112 @@
+# TurningDoubleWell DA-MDP:PPO ablation requested after the paper-VP runs:
+#
+#   - executable DMERL Langevin parameterization;
+#   - the linear dt schedule configured by the DMERL TDW launch, with min=0.01;
+#   - scalar PPO clipped-MSE critic (no HL-Gauss support/range);
+#   - fixed lower temperature T=0.005.
+#
+# The current DMERL DA-PPO implementation gates its configured scheduler behind
+# use_step_size_scheduler=false, making it dormant in the executable path.
+# This ablation intentionally activates the configured schedule explicitly
+# rather than repeating the already-tested constant-dt executable behavior.
+#
+# c_i = 1 - 0.99 i/(K-1),  dt_i = 0.125 c_i,  K=8.
+
+runner:
+  class_name: OnPolicyRunner
+  num_steps_per_env: 64
+  max_iterations: 153
+  seed: 0
+  init_at_random_ep_len: false
+  log_interval_percent: 2.0
+  obs_groups: {"policy": ["policy"], "critic": ["policy"]}
+
+  save_interval: 10
+  experiment_name: da_mdp_ppo_turning_double_well_dmerl_linear_temp005_clipped_mse
+  run_name: dmerl_linear_temp005_clipped_mse_seed0
+  logger: wandb
+  neptune_project: null
+  wandb_project: da_mdp_pytorch
+
+  env:
+    kind: turning_double_well
+    factory: rsl_rl.env.turning_double_well:make_turning_double_well_env
+    num_envs: 1024
+    max_episode_length: 100
+    step_size: 1.0
+    reset_mode: random
+    well_height: 0.85
+    action_transform: bounded
+
+  policy:
+    class_name: DiffusionActorCritic
+    dmerl_architecture: true
+    dmerl_duplicate_raw_latent: true
+    activation: gelu
+    actor_obs_normalization: true
+    critic_obs_normalization: true
+    actor_latent_normalization: true
+    critic_latent_normalization: true
+    normalization_epsilon: 1.0e-8
+    actor_hidden_dims: [256, 256, 256]
+    critic_hidden_dims: [512, 512]
+    diffusion_steps: 8
+    prior_std: 2.2
+    sde_formulation: dmerl_langevin
+    dt:
+      - 0.125
+      - 0.107321428571
+      - 0.089642857143
+      - 0.071964285714
+      - 0.054285714286
+      - 0.036607142857
+      - 0.018928571429
+      - 0.00125
+    normalize_dt: true
+    friction: 0.4
+    learn_dt: false
+    per_step_dt: true
+    learn_eta: true
+    per_step_eta: true
+    reuse_terminal_diffusion_coefficient: true
+    final_action_clip: 1.0
+    final_action_transform: tanh_clip
+    learn_destination: false
+    num_time_frequencies: 32
+    control_output_clip: 1.0e4
+    value_output_type: scalar
+    critic_auxiliary_heads: true
+    init_alpha_temp: 0.01
+    init_alpha_kl: 0.1
+
+  algorithm:
+    class_name: DAMDPPPO
+    learning_rate: 0.0006
+    temperature_lr: 0.0001
+    num_learning_epochs: 8
+    num_mini_batches: 64
+    gamma: 0.999
+    lam: 0.98
+    discount_mode: environment_time
+    clip_param: 0.2
+    value_loss_coef: 0.5
+    max_grad_norm: 0.5
+    schedule: fixed
+    desired_kl: 0.01
+    # DMERL semantics: `false` still subtracts the minibatch mean and skips
+    # only division by the minibatch standard deviation.
+    normalize_advantage_per_mini_batch: false
+    temperature: 0.005
+    entropy_coef: 0.0
+    update_entropy_lagrangian: false
+    target_entropy: null
+    target_entropy_prior_std: 3.0
+    critic_loss_type: clipped_mse
+    critic_auxiliary_loss_coef: 0.35
+    auxiliary_loss_alpha: 0.95
+    auxiliary_reward_weight: 1.0
+    auxiliary_feature_weight: 1.0
+    normalize_rewards: false
+    reward_norm_clip: null
+    rnd_cfg: null
+    symmetry_cfg: null

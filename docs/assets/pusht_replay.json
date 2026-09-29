@@ -1,0 +1,47 @@
+{
+  "action_chunk_size": 1,
+  "backend": "maniskill3",
+  "checkpoint": "checkpoints/pusht_da_reppo.pt",
+  "config": "config/demos/pusht_da_reppo.yaml",
+  "environment_seed": 10000,
+  "eval_sampling": "ode",
+  "final_frame_behavior": "hold first success frame or final horizon frame; never show reset",
+  "mode_counts": {
+    "clockwise": 1,
+    "counter_clockwise": 1
+  },
+  "policy_seeds": [
+    20001,
+    20000
+  ],
+  "samples": [
+    {
+      "environment_seed": 10000,
+      "episode_return_until_stop": 51.51299051940441,
+      "first_success_step": 96,
+      "initial_symmetrized_nearest_tie_count": 0,
+      "last_simulation_step": 96,
+      "mode": "clockwise",
+      "observation_adaptation": "none",
+      "policy_seed": 20001,
+      "success_once": true
+    },
+    {
+      "environment_seed": 10000,
+      "episode_return_until_stop": 25.97862285375595,
+      "first_success_step": 46,
+      "initial_symmetrized_nearest_tie_count": 0,
+      "last_simulation_step": 46,
+      "mode": "counter_clockwise",
+      "observation_adaptation": "none",
+      "policy_seed": 20000,
+      "success_once": true
+    }
+  ],
+  "schema_version": 1,
+  "success_count": 2,
+  "success_rate": 1.0,
+  "task_id": "PushTSymmetricTest-v1",
+  "test_block_yaw_degrees": 192.0,
+  "selection": "Two successful rollouts selected to illustrate distinct modes; not an aggregate evaluation."
+}

@@ -1,0 +1,131 @@
+# Approved DA:PPO comparison on the finalized PushT task.
+# Environment, network widths, rollout layout, entropy target, discount, and
+# interaction budget match DA:RePPO. PPO uses its value critic and corrected
+# fresh-forward soft-advantage actor estimator.
+
+runner:
+  class_name: OnPolicyRunner
+  num_steps_per_env: 128
+  max_iterations: null
+  max_env_steps: 200278016
+  seed: 1
+  init_at_random_ep_len: true
+  log_interval_percent: 0.5
+  obs_groups: {policy: [policy], critic: [critic]}
+  save_interval: 25
+  experiment_name: maniskill3_pusht_trudi_da_mdp_ppo_200m
+  run_name: pusht_trudi_fullrandom_da_ppo_g09_entm4_s1_200m
+  logger: wandb
+  neptune_project: null
+  wandb_project: da_mdp_maniskill3_push_stack_ppo_wpo
+
+  env:
+    kind: maniskill3
+    task_id: PushTTruDiTrain-v1
+    task_modules: [examples.maniskill3_multimodal_tasks]
+    num_envs: 1024
+    max_episode_length: 100
+    bootstrap_on_success: true
+    obs_mode: state
+    reward_mode: normalized_dense
+    control_mode: pd_joint_delta_pos
+    render_backend: sapien_cuda
+    clip_actions: 1.0
+    action_transform: none
+    record_metrics: true
+
+  policy:
+    class_name: DiffusionActorCritic
+    action_chunk_size: 1
+    dmerl_architecture: true
+    dmerl_duplicate_raw_latent: true
+    dmerl_actor_layer_norm: true
+    dmerl_actor_residual: true
+    activation: gelu
+    actor_obs_normalization: true
+    critic_obs_normalization: true
+    actor_latent_normalization: true
+    critic_latent_normalization: false
+    normalization_epsilon: 1.0e-2
+    actor_hidden_dims: [512, 512, 512]
+    critic_hidden_dims: [512, 512]
+    diffusion_steps: 8
+    prior_std: 2.5
+    sde_formulation: dmerl_langevin
+    dt: 0.125
+    dt_schedule: released_cosine
+    normalize_dt: true
+    friction: 1.0
+    learn_dt: false
+    per_step_dt: false
+    learn_friction: true
+    per_step_friction: false
+    learn_eta: false
+    reuse_terminal_diffusion_coefficient: true
+    use_shared_transition_coefficient: false
+    final_action_clip: 0.999
+    final_action_transform: tanh_clip
+    learn_destination: false
+    num_time_frequencies: 32
+    control_output_clip: 1.0e4
+    value_output_type: hl_gauss
+    num_critic_bins: 301
+    vmin: -10.0
+    vmax: 15.0
+    critic_auxiliary_heads: true
+    init_alpha_temp: 0.01
+    min_alpha_temp: 1.0e-20
+    init_alpha_kl: 0.3
+
+  algorithm:
+    class_name: DAMDPPPO
+    learning_rate: 0.0003
+    temperature_lr: 0.0003
+    lagrangian_lr: 0.0003
+    num_learning_epochs: 8
+    num_mini_batches: 64
+    diffusion_timestep_sampling: full
+    num_sampled_diffusion_steps: null
+    timestep_loss_second_moment_decay: 0.95
+    timestep_uniform_mix: 0.1
+    gamma: 0.9
+    lam: 0.98
+    discount_mode: environment_time
+    scale_gae_lambda_with_action_chunk: false
+    clip_param: 0.2
+    value_loss_coef: 0.5
+    max_grad_norm: 0.5
+    schedule: fixed
+    desired_kl: 0.1
+    critic_loss_type: hl_gauss
+    normalize_advantage_per_mini_batch: false
+    temperature: 0.01
+    entropy_coef: 0.0
+    target_entropy: null
+    target_entropy_factor: -4.0
+    target_entropy_prior_std: 3.0
+    update_entropy_lagrangian: true
+    use_log_temperature_dual_loss: false
+    use_log_dual_loss: false
+    entropy_actor_loss_mode: soft_advantage_fresh_forward
+    scale_entropy_loss_by_advantage_std: true
+    update_kl_lagrangian: false
+    kl_bound: 0.08
+    scale_kl_bound_by_action_chunk_size: false
+    kl_scope: chain
+    consecutive_kl_direction: forward
+    forward_kernel_kl_mode: disabled
+    update_forward_kernel_kl_lagrangian: false
+    include_entropy_in_returns: true
+    entropy_reward_mode: undiscounted
+    critic_auxiliary_loss_coef: 0.05
+    critic_auxiliary_alpha: 0.98
+    auxiliary_loss_alpha: 0.98
+    auxiliary_reward_weight: 1.0
+    auxiliary_feature_weight: 1.0
+    normalize_rewards: false
+    reward_norm_clip: null
+    rnd_cfg: null
+    symmetry_cfg: null
+
+  benchmark_setting_id: maniskill3_pusht_trudi_da_ppo_g09_entm4_bootstrap_success_200m

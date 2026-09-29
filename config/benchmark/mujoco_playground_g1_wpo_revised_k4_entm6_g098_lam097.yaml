@@ -1,0 +1,141 @@
+# G1 revision: gamma=0.98, lambda=0.97, critic support [-30,25], K=4, seed=1.
+# Privileged critic observations; policy observation group unchanged.
+# Deterministic evaluation uses prior and reverse Gaussian means, one episode per environment.
+# Linear descending explicit diffusion dt; cosine Q-guidance schedule is separate.
+# Initial alpha=0.01 retained. Log-dual adaptation enabled with LR=3e-5 and floor=1e-6.
+runner:
+  class_name: OnPolicyRunner
+  num_steps_per_env: 128
+  max_iterations: 382
+  seed: 1
+  init_at_random_ep_len: true
+  log_interval_percent: 2.0
+  obs_groups:
+    policy:
+    - policy
+    critic:
+    - critic
+  save_interval: 10
+  experiment_name: g1_wpo_revised_k4_entm6
+  run_name: ''
+  logger: tensorboard
+  neptune_project: null
+  wandb_project: null
+  env:
+    kind: mujoco_playground
+    factory: my_mjlab_envs:make_env
+    task_id: G1JoystickFlatTerrain
+    impl: warp
+    num_envs: 1024
+    episode_length: 1000
+    action_repeat: 1
+    action_transform: none
+    use_domain_randomization: false
+    playground_config_overrides:
+      push_config:
+        enable: false
+        interval_range:
+        - 5.0
+        - 10.0
+        magnitude_range:
+        - 0.0
+        - 0.0
+  policy:
+    class_name: DiffusionActorQ
+    dmerl_architecture: true
+    dmerl_actor_layer_norm: true
+    dmerl_duplicate_raw_latent: true
+    activation: gelu
+    actor_obs_normalization: true
+    critic_obs_normalization: true
+    actor_latent_normalization: true
+    critic_latent_normalization: true
+    normalization_epsilon: 0.01
+    actor_hidden_dims:
+    - 512
+    - 512
+    - 512
+    critic_hidden_dims:
+    - 1024
+    - 1024
+    diffusion_steps: 4
+    prior_std: 2.5
+    sde_formulation: dmerl_langevin
+    dt:
+    - 0.25
+    - 0.18083333333333335
+    - 0.11166666666666666
+    - 0.04250000000000001
+    dt_schedule: explicit
+    normalize_dt: true
+    friction: 0.25
+    learn_dt: false
+    per_step_dt: true
+    learn_friction: false
+    per_step_friction: false
+    learn_eta: true
+    per_step_eta: true
+    reuse_terminal_diffusion_coefficient: false
+    use_shared_transition_coefficient: false
+    final_action_clip: 1.0
+    final_action_transform: tanh_clip
+    learn_destination: false
+    num_time_frequencies: 32
+    control_output_clip: 1.0e4
+    q_output_type: hl_gauss
+    num_critic_bins: 301
+    vmin: -30.0
+    vmax: 25.0
+    critic_auxiliary_heads: true
+    init_alpha_temp: 0.01
+    min_alpha_temp: 1.0e-06
+    init_alpha_kl: 0.3
+    action_chunk_size: 1
+  algorithm:
+    class_name: DAMDPWPO
+    learning_rate: 0.0003
+    temperature_lr: 3.0e-05
+    lagrangian_lr: 0.0003
+    num_learning_epochs: 8
+    num_mini_batches: 64
+    gamma: 0.98
+    lam: 0.97
+    discount_mode: environment_time
+    value_loss_coef: 1.0
+    max_grad_norm: 0.5
+    schedule: fixed
+    desired_kl: 0.08
+    critic_loss_type: hl_gauss
+    normalize_advantage_per_mini_batch: false
+    target_entropy: null
+    target_entropy_factor: -6.0
+    target_entropy_prior_std: 2.5
+    kl_bound: 0.08
+    kl_scope: chain
+    actor_kl_clip_mode: clipped
+    consecutive_kl_direction: forward
+    update_entropy_lagrangian: true
+    update_kl_lagrangian: true
+    gaussian_fisher_preconditioning: false
+    fisher_delta_epsilon: 1.0e-06
+    fisher_variance_epsilon: 1.0e-06
+    fisher_diagonal_epsilon: 1.0e-08
+    fisher_correlation_epsilon: 1.0e-05
+    fisher_relative_damping: 0.0001
+    fisher_determinant_epsilon: 1.0e-08
+    fisher_max_preconditioner: 1.0e4
+    critic_auxiliary_loss_coef: 0.05
+    normalize_rewards: false
+    reward_norm_clip: null
+    rnd_cfg: null
+    symmetry_cfg: null
+    use_log_dual_loss: true
+    use_q_gradient_drift: true
+    use_target_score_guidance: false
+    use_prior_terminal_q_guidance: true
+    langevin_guidance_schedule: cosine
+    learn_langevin_guidance_schedule: false
+    q_gradient_clip: 100.0
+    drift_output_clip: 10000.0
+    critic_auxiliary_alpha: 0.95
+    critic_learning_rate: 0.0003
