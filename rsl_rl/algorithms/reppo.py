@@ -45,6 +45,10 @@ class REPPO:
         gamma: float = 0.99,
         lam: float = 0.95,
         learning_rate: float = 0.001,
+        optimizer_type: str = "adamw",
+        temperature_learning_rate: float | None = None,
+        mask_bootstrap_boundaries_in_critic_loss: bool = False,
+        aux_loss_mult: float = 0.0,
         max_grad_norm: float = 1.0,
         desired_kl: float = 0.01,
         target_entropy: float = -1.0,
@@ -131,7 +135,29 @@ class REPPO:
         self.old_policy.eval()
 
         # Create the optimizer
-        self.optimizer = optim.AdamW(self.policy.parameters(), lr=learning_rate, weight_decay=1e-3, betas=(0.9, 0.95))
+        if optimizer_type not in ("adam", "adamw"):
+            raise ValueError("RePPO optimizer_type must be adam or adamw.")
+        self.optimizer = (
+            optim.Adam(self.policy.parameters(), lr=learning_rate)
+            if optimizer_type == "adam" else
+            optim.AdamW(self.policy.parameters(), lr=learning_rate, weight_decay=1e-3, betas=(0.9, 0.95))
+        )
+        if temperature_learning_rate is not None:
+            if temperature_learning_rate <= 0:
+                raise ValueError("temperature_learning_rate must be positive.")
+            temperature = self.policy.log_alpha_temp
+            group = self.optimizer.param_groups[0]
+            group["params"] = [parameter for parameter in group["params"] if parameter is not temperature]
+            self.optimizer.add_param_group({"params": [temperature], "lr": temperature_learning_rate, "name": "temperature"})
+        if not isinstance(mask_bootstrap_boundaries_in_critic_loss, bool):
+            raise ValueError("mask_bootstrap_boundaries_in_critic_loss must be boolean.")
+        self.mask_bootstrap_boundaries_in_critic_loss = mask_bootstrap_boundaries_in_critic_loss
+        self.aux_loss_mult = float(aux_loss_mult)
+        if self.aux_loss_mult < 0:
+            raise ValueError("aux_loss_mult must be nonnegative.")
+        if self.aux_loss_mult and (policy.is_recurrent or not getattr(policy, "reppo_architecture", False)):
+            raise ValueError("Auxiliary RePPO loss requires feedforward reppo_architecture=true.")
+        self.next_embeddings = None
 
         # Add storage
         self.storage = storage
@@ -285,6 +311,15 @@ class REPPO:
             bootstrap_boundaries,
             extras,
         )
+        if self.aux_loss_mult:
+            with torch.no_grad():
+                _, next_actions, _ = self._sample_policy_action(self.policy, obs, diagnostic_context="auxiliary target")
+                next_features = self.policy.critic_features(obs, next_actions).detach()
+                if self.next_embeddings is None:
+                    self.next_embeddings = torch.empty(
+                        self.storage.num_transitions_per_env, *next_features.shape,
+                        dtype=next_features.dtype, device=next_features.device)
+                self.next_embeddings[self.storage.step].copy_(next_features)
 
         # Record the transition
         self.storage.add_transition(self.transition)
@@ -493,6 +528,8 @@ class REPPO:
     def _mini_batch_generator(self):
         if self.policy.is_recurrent:
             return self.storage.recurrent_mini_batch_generator(self.num_mini_batches, self.num_learning_epochs)
+        if self.aux_loss_mult:
+            return self.storage.mini_batch_generator(self.num_mini_batches, self.num_learning_epochs, with_indices=True)
         return self.storage.mini_batch_generator(self.num_mini_batches, self.num_learning_epochs)
 
     def _build_minibatch(self, batch: tuple) -> dict:
@@ -508,8 +545,8 @@ class REPPO:
             old_std_batch,
             hidden_states_batch,
             masks_batch,
-        ) = batch
-        return {
+        ) = batch[:11]
+        result = {
             "obs_batch": obs_batch,
             "actions_batch": actions_batch,
             "returns_batch": returns_batch,
@@ -519,12 +556,19 @@ class REPPO:
             "old_mean": old_mean_batch,
             "old_std": old_std_batch,
         }
+        if self.aux_loss_mult:
+            time_indices, env_indices = batch[11:]
+            result.update(next_embeddings_batch=self.next_embeddings[time_indices, env_indices],
+                          rewards_batch=self.storage.rewards[time_indices, env_indices],
+                          dones_batch=self.storage.dones[time_indices, env_indices])
+        return result
 
     def update(self) -> dict[str, float]:
         mean_value_loss = 0
         mean_surrogate_loss = 0
         mean_entropy = 0
         mean_actor_metrics: dict[str, float] = {}
+        mean_critic_metrics: dict[str, float] = {}
         # RND loss
         mean_rnd_loss = 0 if self.rnd else None
         # Symmetry loss
@@ -541,6 +585,9 @@ class REPPO:
                 actor_metrics = self.update_actor(minibatch)
 
                 mean_value_loss += critic_metrics["value_loss"]
+                for key, value in critic_metrics.items():
+                    if key != "value_loss":
+                        mean_critic_metrics[key] = mean_critic_metrics.get(key, 0.) + float(value)
                 mean_entropy += actor_metrics["entropy"]
                 mean_surrogate_loss += actor_metrics["actor_loss"]
                 for key, value in actor_metrics.items():
@@ -554,6 +601,9 @@ class REPPO:
                 minibatch = self._build_minibatch(batch)
                 critic_metrics = self.update_critic(minibatch)
                 mean_value_loss += critic_metrics["value_loss"]
+                for key, value in critic_metrics.items():
+                    if key != "value_loss":
+                        mean_critic_metrics[key] = mean_critic_metrics.get(key, 0.) + float(value)
 
             for batch in self._mini_batch_generator():
                 minibatch = self._build_minibatch(batch)
@@ -578,6 +628,8 @@ class REPPO:
             mean_symmetry_loss /= num_updates
         for key in mean_actor_metrics:
             mean_actor_metrics[key] /= num_updates
+        for key in mean_critic_metrics:
+            mean_critic_metrics[key] /= num_updates
 
         # Clear the storage
         self.storage.clear()
@@ -589,6 +641,7 @@ class REPPO:
             "Entropy/policy": mean_entropy,
             "Entropy/target": self.target_entropy,
         }
+        loss_dict.update({f"Critic/{key}": value for key, value in mean_critic_metrics.items()})
         for key, value in mean_actor_metrics.items():
             if "/" in key:
                 loss_dict[key] = value
@@ -706,15 +759,19 @@ class REPPO:
 
         # VALUE LOSS
         if self.critic_loss_type == "hl_gauss":
-            value_prediction, value_logits = self._policy_evaluate(
-                obs_batch,
-                actions_batch,
-                hidden_states_batch,
-                masks_batch,
-                return_logits=True,
-            )
+            if getattr(self, "aux_loss_mult", 0):
+                value_prediction, value_logits, predicted_features, predicted_reward, _ = self.policy.evaluate_full(obs_batch, actions_batch)
+            else:
+                value_prediction, value_logits = self._policy_evaluate(
+                    obs_batch, actions_batch, hidden_states_batch, masks_batch, return_logits=True)
             embedded_returns = self.policy.hlgauss_embed(returns_batch.view(-1)).view(value_logits.shape).detach()
-            value_loss = -((embedded_returns * torch.log_softmax(value_logits, dim=-1)).sum(-1)).mean()
+            per_sample_loss = -(embedded_returns * torch.log_softmax(value_logits, dim=-1)).sum(-1)
+            if getattr(self, "aux_loss_mult", 0):
+                feature_error = (predicted_features - minibatch["next_embeddings_batch"].detach()).square()
+                reward_error = (predicted_reward - minibatch["rewards_batch"].view_as(predicted_reward)).square()
+                auxiliary = torch.cat([feature_error, reward_error], dim=-1).mean(-1)
+                auxiliary = auxiliary * (~minibatch["dones_batch"].view(-1).bool()).to(auxiliary.dtype)
+                per_sample_loss = per_sample_loss + self.aux_loss_mult * auxiliary
         else:
             value_prediction = self._policy_evaluate(
                 obs_batch,
@@ -722,7 +779,10 @@ class REPPO:
                 hidden_states_batch,
                 masks_batch,
             )
-            value_loss = torch.nn.functional.mse_loss(value_prediction.view_as(returns_batch), returns_batch)
+            per_sample_loss = (value_prediction.view_as(returns_batch) - returns_batch).square().view(-1)
+        if getattr(self, "mask_bootstrap_boundaries_in_critic_loss", False):
+            per_sample_loss = per_sample_loss * (~minibatch["truncations_batch"].view(-1).bool()).to(per_sample_loss.dtype)
+        value_loss = per_sample_loss.mean()
 
         # Compute the gradients
         self.optimizer.zero_grad()
@@ -740,6 +800,11 @@ class REPPO:
             "value_loss": value_loss.item(),
             "value_prediction_error": value_prediction_error,
         }
+        with torch.no_grad():
+            targets = returns_batch.detach()
+            if hasattr(self.policy, "vmin") and hasattr(self.policy, "vmax"):
+                metrics["target_below_support_fraction"] = float((targets < self.policy.vmin).float().mean())
+                metrics["target_above_support_fraction"] = float((targets > self.policy.vmax).float().mean())
         if self.critic_loss_type == "hl_gauss":
             decoded_returns = self.policy.hlgauss_decode(torch.log(embedded_returns)).detach()
             metrics["enc_dec_error"] = (decoded_returns.view(-1) - returns_batch.view(-1)).abs().mean().item()
@@ -845,6 +910,9 @@ class REPPO:
             param.requires_grad = requires_grad
         for param in self.policy.critic_embedding_layer.parameters():
             param.requires_grad = requires_grad
+        if hasattr(self.policy, "critic_state_encoder"):
+            for param in self.policy.critic_state_encoder.parameters():
+                param.requires_grad = requires_grad
         if "norm" in self.policy._modules:
             for param in self.policy.norm.parameters():
                 param.requires_grad = requires_grad

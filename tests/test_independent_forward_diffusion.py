@@ -236,7 +236,17 @@ def test_wpo_rollouts_update_both_schedules_and_preserve_frozen_snapshot() -> No
         assert all(math.isfinite(float(v)) for v in metrics.values())
     assert not torch.equal(policy.diffusion.raw_eta, initial_reverse)
     assert not torch.equal(policy.diffusion.raw_forward_eta, initial_forward)
-    assert metrics["ForwardKernelKL/value"] > 0
+    # Tiny policy changes can make the logged FP32 KL round to zero. Verify
+    # the changed forward distribution against its frozen reference in FP64.
+    latent = torch.zeros(4, 3)
+    augmented = policy.build_augmented(obs, latent, 1)
+    reference = algorithm.rollout_policy.destination_distribution(augmented, latent)
+    current = policy.destination_distribution(augmented, latent)
+    kl = diagonal_gaussian_kl(
+        reference.loc.double(), reference.scale.double(),
+        current.loc.double(), current.scale.double(),
+    )
+    assert kl.mean() > 0
     assert metrics["Diffusion/forward_reverse_eta_abs_difference_mean"] > 0
     snapshot = algorithm.policy_snapshot_state_dict()
     assert "diffusion.raw_forward_eta" in snapshot["rollout_policy"]

@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 from dataclasses import asdict, is_dataclass
 from torch.utils.tensorboard import SummaryWriter
@@ -14,20 +13,6 @@ try:
     import wandb
 except ModuleNotFoundError:
     raise ModuleNotFoundError("wandb package is required to log to Weights and Biases.") from None
-
-
-_WANDB_TAG_MAX_LENGTH = 64
-
-
-def _study_tag(namespace: str, value: str) -> str:
-    """Build a readable, stable W&B tag that respects its length limit."""
-    tag = f"{namespace}:{value}"
-    if len(tag) <= _WANDB_TAG_MAX_LENGTH:
-        return tag
-
-    digest = hashlib.sha256(tag.encode("utf-8")).hexdigest()[:12]
-    readable_length = _WANDB_TAG_MAX_LENGTH - len(digest) - 1
-    return f"{tag[:readable_length]}-{digest}"
 
 
 class WandbSummaryWriter(SummaryWriter):
@@ -55,33 +40,15 @@ class WandbSummaryWriter(SummaryWriter):
         except KeyError:
             entity = None
 
-        # Study metadata is injected by cluster-runner from the approved
-        # source-controlled contract. It makes W&B grouping authoritative
-        # without encoding experiment semantics only in human run names.
-        study_id = os.environ.get("CLUSTER_RUN_STUDY_ID")
-        study_run_id = os.environ.get("CLUSTER_RUN_STUDY_RUN_ID")
-        study_variant = os.environ.get("CLUSTER_RUN_STUDY_VARIANT")
         init_kwargs = {"project": project, "entity": entity, "name": run_name}
-        if study_id:
-            init_kwargs["group"] = study_id
-            init_kwargs["job_type"] = study_variant or "study-run"
-            init_kwargs["tags"] = [
-                _study_tag("study", study_id),
-                *([_study_tag("study-run", study_run_id)] if study_run_id else []),
-                *([_study_tag("variant", study_variant)] if study_variant else []),
-            ]
+        if cfg.get("wandb_group"):
+            init_kwargs["group"] = cfg["wandb_group"]
 
         # Initialize wandb
         wandb.init(**init_kwargs)
         # A resumed, wall-time-sharded run writes each stage to a different
         # checkpoint directory while retaining one logical W&B run.
         wandb.config.update({"log_dir": log_dir}, allow_val_change=True)
-        if study_id:
-            wandb.config.update({
-                "cluster_run_study_id": study_id,
-                "cluster_run_study_run_id": study_run_id,
-                "cluster_run_study_variant": study_variant,
-            })
         wandb.define_metric("Train/environment_steps")
         for namespace in (
             "Train/*",

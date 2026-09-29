@@ -236,7 +236,7 @@ class UnifiedTrainEntrypointTest(unittest.TestCase):
             env_cfg = train_cfg["env"]
 
             self.assertEqual(env_cfg["kind"], "mujoco_playground", msg=str(config_path))
-            self.assertEqual(env_cfg["factory"], "my_mjlab_envs:make_env", msg=str(config_path))
+            self.assertEqual(env_cfg["factory"], "examples.mujoco_playground_adapter:make_env", msg=str(config_path))
             self.assertEqual(env_cfg["task_id"], "CheetahRun", msg=str(config_path))
             self.assertEqual(env_cfg["impl"], "warp", msg=str(config_path))
 
@@ -245,7 +245,7 @@ class UnifiedTrainEntrypointTest(unittest.TestCase):
 
         self.assertEqual(
             resolve_config_path(args),
-            pathlib.Path("config/example_config_ppo_turning_double_well_smoke.yaml"),
+            pathlib.Path("config/checks/ppo_turning_double_well.yaml"),
         )
 
     def test_train_entrypoint_resolves_cheetahrun_dmerl_maxent_wpo_config(
@@ -255,7 +255,7 @@ class UnifiedTrainEntrypointTest(unittest.TestCase):
 
         self.assertEqual(
             resolve_config_path(args),
-            pathlib.Path("config/example_config_dmerl_maxent_wpo_cheetahrun.yaml"),
+            pathlib.Path("config/baselines/dmerl_maxent_wpo_cheetahrun.yaml"),
         )
 
     def test_train_entrypoint_accepts_rollout_layout_overrides(self) -> None:

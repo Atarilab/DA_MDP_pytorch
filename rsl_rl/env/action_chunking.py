@@ -187,6 +187,16 @@ class ActionChunkingVecEnv(VecEnv):
     def get_observations(self) -> TensorDict:
         return self.env.get_observations()
 
+    def training_state_dict(self) -> dict | None:
+        capture = getattr(self.env, "training_state_dict", None)
+        state = capture() if callable(capture) else None
+        return None if state is None else {"action_chunk_size": self.action_chunk_size, "env": state}
+
+    def load_training_state_dict(self, state: dict) -> None:
+        if state["action_chunk_size"] != self.action_chunk_size:
+            raise ValueError("Cannot restore runtime state with a different action chunk size.")
+        self.env.load_training_state_dict(state["env"])
+
     def get_reward_bounds(self) -> RewardBounds:
         bounds = self.env.get_reward_bounds()
         lower = bounds.lower

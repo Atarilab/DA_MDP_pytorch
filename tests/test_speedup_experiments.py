@@ -22,7 +22,7 @@ def make_small_runner(
 
     cfg = deepcopy(
         load_train_cfg(
-            Path(__file__).resolve().parents[1] / "config/example_config_da_mdp_reppo_turning_double_well_smoke.yaml"
+            Path(__file__).resolve().parents[1] / "config/checks/da_reppo_turning_double_well.yaml"
         )
     )
     cfg.update(num_steps_per_env=2, init_at_random_ep_len=False)

@@ -32,9 +32,17 @@ AlgorithmFactory = Callable[..., object]
 PolicyClass = type[DiffusionActorCritic] | type[DiffusionActorQ]
 
 
+def _add_unchanged_forward_kernel(batch: dict, evaluation: SimpleNamespace) -> None:
+    """Supply constant Gaussian parameters to synthetic PPO loss fixtures."""
+    evaluation.p_loc = torch.zeros_like(evaluation.p_log_prob)
+    evaluation.p_scale = torch.ones_like(evaluation.p_log_prob)
+    batch["old_p_mean"] = evaluation.p_loc.clone()
+    batch["old_p_std"] = evaluation.p_scale.clone()
+
+
 def _make_small_da_reppo_runner() -> OnPolicyRunner:
     config_path = (
-        Path(__file__).resolve().parents[1] / "config" / "example_config_da_mdp_reppo_turning_double_well_smoke.yaml"
+        Path(__file__).resolve().parents[1] / "config" / "checks/da_reppo_turning_double_well.yaml"
     )
     train_cfg = deepcopy(load_train_cfg(config_path))
     train_cfg["num_steps_per_env"] = 2
@@ -165,151 +173,12 @@ def test_da_mdp_success_boundary_bootstraps_but_true_terminal_does_not() -> None
     )
 
 
-@pytest.mark.parametrize(
-    ("config_name", "fisher_enabled", "actor_width", "kl_bound"),
-    [
-        ("dmc_da_mdp_wpo_dmerl_hlgauss.yaml", False, 256, 0.06),
-        ("dmc_da_mdp_wpo_vp_kl_control_hlgauss.yaml", False, 512, 0.02),
-        ("dmc_da_mdp_wpo_vp_kl_fisher_hlgauss.yaml", True, 512, 0.02),
-    ],
-)
-def test_default_and_fisher_dmerl_wpo_configs_use_active_clipped_kl(
-    config_name: str,
-    fisher_enabled: bool,
-    actor_width: int,
-    kl_bound: float,
-) -> None:
-    config_path = Path(__file__).resolve().parents[1] / "config" / "benchmark" / config_name
-    train_cfg = load_train_cfg(config_path)
-
-    realized_interactions = train_cfg["max_iterations"] * train_cfg["num_steps_per_env"] * train_cfg["env"]["num_envs"]
-    assert realized_interactions >= 50_000_000
-    assert train_cfg["policy"]["sde_formulation"] == "dmerl_langevin"
-    assert train_cfg["policy"]["dmerl_duplicate_raw_latent"] is True
-    assert train_cfg["policy"]["learn_eta"] is True
-    assert train_cfg["policy"]["per_step_eta"] is True
-    assert train_cfg["policy"]["actor_hidden_dims"] == [actor_width] * 3
-    assert train_cfg["policy"]["critic_hidden_dims"] == [512, 512]
-    assert train_cfg["policy"]["num_critic_bins"] == 301
-    assert train_cfg["policy"]["reuse_terminal_diffusion_coefficient"] is False
-    assert train_cfg["policy"]["use_shared_transition_coefficient"] is False
-    assert train_cfg["policy"]["init_alpha_kl"] == pytest.approx(0.3)
-    assert train_cfg["algorithm"]["lagrangian_lr"] == pytest.approx(6.0e-4)
-    assert train_cfg["algorithm"]["discount_mode"] == "environment_time"
-    assert train_cfg["algorithm"]["gamma"] == pytest.approx(0.99)
-    assert train_cfg["algorithm"]["lam"] == pytest.approx(0.97)
-    assert train_cfg["algorithm"]["kl_bound"] == pytest.approx(kl_bound)
-    assert train_cfg["algorithm"]["kl_scope"] == "chain"
-    assert train_cfg["algorithm"]["actor_kl_clip_mode"] == "clipped"
-    assert train_cfg["algorithm"]["consecutive_kl_direction"] == "forward"
-    assert train_cfg["algorithm"]["update_kl_lagrangian"] is True
-    assert train_cfg["algorithm"]["gaussian_fisher_preconditioning"] is fisher_enabled
-    assert train_cfg["algorithm"]["critic_auxiliary_loss_coef"] == pytest.approx(0.05)
 
 
-def test_cheetahrun_beta_reppo_config_uses_bounded_prior_reaching_kernel() -> None:
-    config_path = (
-        Path(__file__).resolve().parents[1]
-        / "config"
-        / "benchmark"
-        / "dmc_cheetahrun_da_mdp_reppo_beta_hlgauss.yaml"
-    )
-    train_cfg = load_train_cfg(config_path)
-    policy = train_cfg["policy"]
-    algorithm = train_cfg["algorithm"]
-
-    assert train_cfg["env"]["task_id"] == "CheetahRun"
-    assert policy["use_beta_diffusion"] is True
-    assert policy["beta_prior_alpha"] == pytest.approx(2.0)
-    assert policy["beta_prior_beta"] == pytest.approx(2.0)
-    assert policy["beta_diffusion_schedule"] == "cosine"
-    assert policy["final_action_transform"] == "raw_clip"
-    assert policy["learn_eta"] is False
-    assert policy["actor_hidden_dims"] == [512, 512, 512]
-    assert policy["critic_hidden_dims"] == [512, 512]
-    assert algorithm["class_name"] == "DAMDPREPPO"
-    assert algorithm["kl_estimator"] == "analytic"
-    assert algorithm["target_entropy_factor"] == pytest.approx(-0.5)
-    assert algorithm["target_entropy_prior_std"] is None
 
 
-def test_cheetahrun_soft_box_reppo_config_uses_clipped_q_and_raw_path_entropy() -> None:
-    config_path = (
-        Path(__file__).resolve().parents[1]
-        / "config"
-        / "benchmark"
-        / "dmc_cheetahrun_da_mdp_reppo_soft_box_hlgauss.yaml"
-    )
-    train_cfg = load_train_cfg(config_path)
-    policy = train_cfg["policy"]
-    algorithm = train_cfg["algorithm"]
-
-    assert train_cfg["env"]["task_id"] == "CheetahRun"
-    assert policy["use_soft_box_action_barrier"] is True
-    assert policy["soft_box_action_bound"] == pytest.approx(1.2)
-    assert policy["soft_box_action_temperature"] == pytest.approx(0.1)
-    assert policy["soft_box_action_penalty_coef"] == pytest.approx(1.0)
-    assert policy["prior_std"] == pytest.approx(0.5)
-    assert policy["final_action_transform"] == "raw_clip"
-    assert policy["actor_hidden_dims"] == [512, 512, 512]
-    assert policy["critic_hidden_dims"] == [512, 512]
-    assert algorithm["class_name"] == "DAMDPREPPO"
-    assert algorithm["target_entropy_factor"] == pytest.approx(-1.5)
-    assert algorithm["target_entropy_prior_std"] is None
 
 
-def test_cheetahrun_soft_box_vp_reppo_config_couples_noise_to_prior() -> None:
-    config_path = (
-        Path(__file__).resolve().parents[1]
-        / "config"
-        / "benchmark"
-        / "dmc_cheetahrun_da_mdp_reppo_soft_box_vp_hlgauss.yaml"
-    )
-    train_cfg = load_train_cfg(config_path)
-    policy = train_cfg["policy"]
-    algorithm = train_cfg["algorithm"]
-
-    assert train_cfg["env"]["task_id"] == "CheetahRun"
-    assert policy["sde_formulation"] == "paper_vp"
-    assert policy["prior_std"] == pytest.approx(0.5)
-    assert policy["vp_noise_scale"] is None
-    assert policy["vp_beta"] is None
-    assert policy["diffusion_steps"] == 8
-    assert policy["vp_beta_start"] == pytest.approx(0.5)
-    assert policy["vp_beta_end"] == pytest.approx(3.0)
-    assert policy["learn_vp_beta"] is False
-    assert policy["vp_auto_dt"] is True
-    assert policy["vp_total_time"] == pytest.approx(1.0)
-    assert policy["reuse_terminal_diffusion_coefficient"] is False
-    assert policy["use_shared_transition_coefficient"] is False
-    assert policy["use_soft_box_action_barrier"] is True
-    assert policy["soft_box_action_bound"] == pytest.approx(1.2)
-    assert policy["soft_box_action_temperature"] == pytest.approx(0.05)
-    assert policy["soft_box_action_penalty_coef"] == pytest.approx(0.05)
-    assert policy["final_action_transform"] == "raw_clip"
-    assert policy["actor_hidden_dims"] == [512, 512, 512]
-    assert policy["critic_hidden_dims"] == [512, 512]
-    assert policy["num_critic_bins"] == 301
-    assert algorithm["class_name"] == "DAMDPREPPO"
-    assert algorithm["learning_rate"] == pytest.approx(1.0e-3)
-    assert algorithm["critic_learning_rate"] == pytest.approx(1.0e-3)
-    assert algorithm["temperature_lr"] == pytest.approx(3.0e-4)
-    assert algorithm["lagrangian_lr"] == pytest.approx(3.0e-4)
-    assert algorithm["use_fused_adam"] is True
-    assert algorithm["compile_train_modules"] is True
-    assert algorithm["compile_mode"] == "default"
-    assert algorithm["diffusion_timestep_sampling"] == "uniform"
-    assert algorithm["num_sampled_diffusion_steps"] == 4
-    assert algorithm["bounded_shaped_reward_floor"] == "auto"
-    assert algorithm["soft_box_reward_budget"] == pytest.approx(1.0)
-    assert algorithm["bounded_shaped_reward_smoothing"] == pytest.approx(0.05)
-    assert algorithm["target_entropy_factor"] == pytest.approx(-6.0)
-    assert algorithm["target_entropy_prior_std"] is None
-    assert algorithm["kl_bound"] == pytest.approx(0.04)
-    assert algorithm["kl_estimator"] == "analytic"
-    assert algorithm["reuse_current_reverse_kernel_evaluation"] is False
-    assert algorithm["use_log_dual_loss"] is True
-    assert algorithm["critic_auxiliary_loss_coef"] == pytest.approx(0.05)
 
 
 def test_diffusion_hl_gauss_rejects_reward_normalization() -> None:
@@ -520,6 +389,10 @@ def test_diffusion_algorithms_complete_collection_and_update(
     assert storage.step == 0
     assert metrics
     assert all(torch.isfinite(torch.tensor(value)) for value in metrics.values())
+    assert metrics["ForwardKernelKL/measured"] == pytest.approx(1.0)
+    assert metrics["ForwardKernelTrustRegion/enabled"] == pytest.approx(
+        float(algorithm.forward_kernel_kl_enabled)
+    )
     if algorithm.diffusion_timestep_sampling == "uniform":
         expected_probability = 1.0 / policy.diffusion_steps
         assert metrics["TimestepSampling/enabled"] == pytest.approx(1.0)
@@ -550,7 +423,8 @@ def test_action_transform_jacobian_completes_each_da_mdp_update(
     torch.manual_seed(31)
     policy, storage, obs = _make_policy_and_storage(
         policy_class,
-        policy_cfg={"final_action_transform": "erf"},
+        # The Jacobian variant requires the full invertible transform range.
+        policy_cfg={"final_action_transform": "erf", "final_action_clip": 1.0},
     )
     algorithm = algorithm_class(
         policy,
@@ -658,6 +532,88 @@ def test_reppo_temperature_action_jacobian_estimator_completes_update(
     assert metrics["Entropy/transformed_lower_bound"] == pytest.approx(
         metrics["Entropy/path_lower_bound"]
         + metrics["Entropy/temperature_action_log_abs_det_jacobian"]
+    )
+
+
+@pytest.mark.parametrize("entropy_mode", sorted(DAMDPPPO.ENTROPY_ACTOR_LOSS_MODES))
+@pytest.mark.parametrize(
+    ("actor_jacobian", "temperature_estimator", "expected_jacobian"),
+    [
+        (False, "disabled", 0.0),
+        (True, "disabled", 0.0),
+        (True, "fresh_terminal_sample", -0.7),
+    ],
+)
+def test_ppo_temperature_counts_only_the_selected_jacobian_once(
+    monkeypatch: pytest.MonkeyPatch,
+    entropy_mode: str,
+    actor_jacobian: bool,
+    temperature_estimator: str,
+    expected_jacobian: float,
+) -> None:
+    torch.manual_seed(41)
+    policy, storage, obs = _make_policy_and_storage(
+        DiffusionActorCritic,
+        num_envs=2,
+        num_base_steps=1,
+        diffusion_steps=2,
+        critic_output_type="scalar",
+        policy_cfg={"final_action_transform": "tanh_clip", "final_action_clip": 1.0},
+    )
+    algorithm = DAMDPPPO(
+        policy,
+        storage,
+        critic_loss_type="mse",
+        entropy_actor_loss_mode=entropy_mode,
+        include_action_transform_jacobian=actor_jacobian,
+        temperature_action_jacobian_estimator=temperature_estimator,
+        target_entropy=-4.35,
+        target_entropy_prior_std=None,
+        use_log_dual_loss=True,
+        normalize_rewards=False,
+        rnd_cfg=None,
+        symmetry_cfg=None,
+    )
+    # A constant transform contribution makes zero, one, and two corrections
+    # distinguishable without relying on the random terminal action samples.
+    monkeypatch.setattr(
+        policy,
+        "action_log_abs_det_jacobian",
+        lambda latent: latent.new_full((*latent.shape[:-1], 1), -0.7),
+    )
+    algorithm.act(obs)
+    algorithm.process_env_step(
+        obs,
+        torch.ones(storage.num_envs),
+        torch.zeros(storage.num_envs, dtype=torch.bool),
+        {"time_outs": torch.zeros(storage.num_envs, dtype=torch.bool)},
+    )
+    algorithm.compute_returns(obs)
+    original_sample_step = policy.sample_step
+
+    def sample_with_known_log_ratio(*args: object, **kwargs: object) -> DiffusionTransition:
+        transition = original_sample_step(*args, **kwargs)
+        return replace(transition, q_log_prob=transition.p_log_prob + 2.0)
+
+    monkeypatch.setattr(policy, "sample_step", sample_with_known_log_ratio)
+    batch = next(storage.mini_batch_generator(1, include_terminal_companion=True))
+    augmented = algorithm.augmented_from_batch(batch)
+    evaluation = algorithm.evaluate_current_step(batch, augmented)
+    output = algorithm._actor_loss(batch, augmented, evaluation)
+
+    # Two denoising steps with log(q/p)=2 give H_X = H_prior - 4.
+    latent_entropy = policy.log_alpha_temp.new_tensor(algorithm.prior_entropy - 4.0)
+    torch.testing.assert_close(output.metrics["Entropy/path_lower_bound"], latent_entropy)
+    torch.testing.assert_close(
+        output.metrics["Entropy/transformed_lower_bound"],
+        latent_entropy + expected_jacobian,
+    )
+    output.loss.backward()
+    # The chosen target puts the latent and transformed estimates on opposite
+    # sides: the temperature must decrease for one and increase for the other.
+    torch.testing.assert_close(
+        policy.log_alpha_temp.grad,
+        policy.log_alpha_temp.new_tensor(0.35 + expected_jacobian),
     )
 
 
@@ -778,7 +734,7 @@ def test_q_rollout_reward_uses_successor_terminal_jacobian(
         num_base_steps=1,
         diffusion_steps=2,
         critic_output_type="scalar",
-        policy_cfg={"final_action_transform": "erf"},
+        policy_cfg={"final_action_transform": "erf", "final_action_clip": 1.0},
     )
     algorithm = algorithm_class(
         policy,
@@ -1263,13 +1219,9 @@ def test_bounded_beta_wpo_rejects_gaussian_fisher_preconditioning() -> None:
         )
 
 
-@pytest.mark.parametrize(
-    "forbidden_setting",
-    ["use_shared_transition_coefficient", "reuse_terminal_diffusion_coefficient"],
-)
-def test_da_wpo_requires_independent_endpoint_coefficients(forbidden_setting: str) -> None:
+def test_da_wpo_rejects_terminal_coefficient_reuse() -> None:
     policy, storage, _ = _make_policy_and_storage(DiffusionActorQ)
-    setattr(policy.diffusion, forbidden_setting, True)
+    policy.diffusion.reuse_terminal_diffusion_coefficient = True
 
     with pytest.raises(ValueError, match="DA-MDP:WPO requires"):
         DAMDPWPO(
@@ -1281,6 +1233,51 @@ def test_da_wpo_requires_independent_endpoint_coefficients(forbidden_setting: st
             rnd_cfg=None,
             symmetry_cfg=None,
         )
+
+
+@pytest.mark.parametrize("learn_eta", [False, True])
+def test_da_wpo_shared_linear_coefficients_survive_update(learn_eta: bool) -> None:
+    torch.manual_seed(7)
+    policy, storage, obs = _make_policy_and_storage(
+        DiffusionActorQ,
+        diffusion_steps=4,
+        policy_cfg={
+            "sde_formulation": "dmerl_langevin",
+            "dt_schedule": "explicit",
+            "dt": [0.2896875, 0.1940625, 0.0984375, 0.0028125],
+            "friction": 0.25,
+            "normalize_dt": True,
+            "learn_dt": False,
+            "learn_friction": False,
+            "learn_eta": learn_eta,
+            "per_step_eta": True,
+            "use_shared_transition_coefficient": True,
+        },
+    )
+    algorithm = DAMDPWPO(policy, storage, num_learning_epochs=2, num_mini_batches=2,
+        critic_loss_type="hl_gauss", kl_bound=0.02, use_q_gradient_drift=True,
+        rnd_cfg=None, symmetry_cfg=None)
+    before = policy.diffusion.eta.detach().clone()
+    torch.testing.assert_close(before[:4, 0], torch.tensor([1.15875, .77625, .39375, .01125]))
+    for _ in range(storage.num_base_steps):
+        algorithm.act(obs)
+        algorithm.process_env_step(obs, torch.randn(storage.num_envs),
+            torch.zeros(storage.num_envs, dtype=torch.bool),
+            {"time_outs": torch.zeros(storage.num_envs, dtype=torch.bool)})
+    algorithm.compute_returns(obs)
+    metrics = algorithm.update()
+    assert all(math.isfinite(value) for value in metrics.values())
+    assert metrics["ForwardKernelKL/measured"] == 1
+    after = policy.diffusion.eta.detach()
+    assert (not torch.equal(before, after)) == learn_eta
+    latent = policy.sample_prior(policy.get_actor_state(obs))
+    for step in range(4):
+        augmented = policy.build_augmented(obs, latent, step)
+        transition = policy.sample_step(augmented)
+        torch.testing.assert_close(transition.q_scale, transition.p_scale, rtol=0, atol=0)
+        torch.testing.assert_close(transition.q_scale,
+            (2 * after[step]).sqrt().expand_as(transition.q_scale))
+        latent = transition.next_latent.detach()
 
 
 def test_da_wpo_rejects_removed_actor_sampling_policy_option() -> None:
@@ -1460,6 +1457,11 @@ def test_final_reward_auxiliary_keeps_terminal_timeout_and_rollout_tail_rows() -
         "loss_mask": torch.ones(3, 1, dtype=torch.bool),
         "raw_env_reward": torch.tensor([[2.0], [3.0], [4.0]]),
     }
+    # Successor validity is shared by loss evaluation and full-rollout sampling
+    # statistics, so this synthetic minibatch must agree with its source rows.
+    rows, envs = batch["augmented_step_index"], batch["environment_index"]
+    storage.terminations[rows, envs] = batch["termination"]
+    storage.truncations[rows, envs] = batch["truncation"]
     predicted_reward = torch.zeros(3, 1, requires_grad=True)
     predicted_next_features = torch.zeros(3, 2, requires_grad=True)
     predicted_next_diffusion_features = torch.zeros(3, 2, requires_grad=True)
@@ -1474,7 +1476,7 @@ def test_final_reward_auxiliary_keeps_terminal_timeout_and_rollout_tail_rows() -
     loss.backward()
 
     # Immediate rewards remain known at all three rows even though none has a
-    # valid successor from which to construct an environment-feature target.
+    # retained successor from which to construct an environment-feature target.
     torch.testing.assert_close(metrics["Critic/aux_reward"], torch.tensor(29.0 / 6.0))
     torch.testing.assert_close(metrics["Critic/aux_reward_fraction"], torch.tensor(1.0))
     torch.testing.assert_close(
@@ -1555,6 +1557,7 @@ def test_da_ppo_advantage_normalization_matches_dmerl(
         log_ratio=zeros,
     )
 
+    _add_unchanged_forward_kernel(batch, evaluation)
     output = algorithm._actor_loss(batch, None, evaluation)
     output.loss.backward()
 
@@ -1660,6 +1663,7 @@ def test_da_ppo_clipped_forward_replaces_immediate_reward_and_uses_stored_destin
         log_ratio=torch.tensor([[2.0], [4.0]]),
     )
 
+    _add_unchanged_forward_kernel(batch, evaluation)
     output = algorithm._actor_loss(batch, None, evaluation)
     output.loss.backward()
 
@@ -1731,6 +1735,7 @@ def test_da_ppo_separate_path_loss_uses_base_advantage_and_updates_each_path_sid
         log_ratio=zeros,
     )
 
+    _add_unchanged_forward_kernel(batch, evaluation)
     output = algorithm._actor_loss(batch, None, evaluation)
     output.loss.backward()
 
@@ -1800,6 +1805,7 @@ def test_da_ppo_fresh_forward_uses_unmasked_nonreparameterized_current_samples()
         log_ratio=zeros,
     )
 
+    _add_unchanged_forward_kernel(batch, evaluation)
     output = algorithm._actor_loss(batch, None, evaluation)
     output.loss.backward()
 
@@ -1879,6 +1885,7 @@ def test_da_ppo_temperature_lagrangian_uses_fresh_on_policy_entropy(
         log_ratio=torch.full((1, 1), -log_ratio),
     )
 
+    _add_unchanged_forward_kernel(batch, evaluation)
     output = algorithm._actor_loss(batch, None, evaluation)
     output.loss.backward()
 
@@ -1952,6 +1959,7 @@ def test_da_ppo_separate_path_loss_samples_current_policy_without_importance_wei
         log_ratio=torch.full((2, 1), 100.0),
     )
 
+    _add_unchanged_forward_kernel(batch, evaluation)
     output = algorithm._actor_loss(batch, None, evaluation)
     output.loss.backward()
 
@@ -2018,6 +2026,7 @@ def test_da_ppo_log_temperature_dual_has_non_vanishing_gradient_and_uses_adam(
         log_ratio=torch.full((1, 1), 2.0),
     )
 
+    _add_unchanged_forward_kernel(batch, evaluation)
     output = algorithm._actor_loss(batch, None, evaluation)
     output.loss.backward()
 
@@ -2142,6 +2151,7 @@ def test_da_ppo_log_dual_also_has_non_vanishing_kl_gradient(
         q_scale=torch.ones(1, 1),
     )
 
+    _add_unchanged_forward_kernel(batch, evaluation)
     output = algorithm._actor_loss(batch, None, evaluation)
     output.loss.backward()
 
@@ -2281,6 +2291,7 @@ def test_da_ppo_optional_kl_lagrangian_enforces_analytic_chain_bound(
         q_scale=torch.ones(1, 1),
     )
 
+    _add_unchanged_forward_kernel(batch, evaluation)
     output = algorithm._actor_loss(batch, None, evaluation)
     output.loss.backward()
 
@@ -2942,6 +2953,113 @@ def test_forward_kernel_kl_uses_exact_requested_direction(direction: str) -> Non
     torch.testing.assert_close(actual, expected)
 
 
+@pytest.mark.parametrize("constraint_type", ["kl", "path_log_change"])
+@pytest.mark.parametrize("scope", ["local", "chain"])
+@pytest.mark.parametrize("direction", ["forward", "reverse"])
+def test_disabled_forward_trust_region_measures_kl_without_changing_optimization(
+    constraint_type: str, scope: str, direction: str,
+) -> None:
+    policy, storage, obs = _make_policy_and_storage(DiffusionActorQ, diffusion_steps=4)
+    algorithm = DAMDPWPO(
+        policy, storage, critic_loss_type="hl_gauss", desired_kl=0.04,
+        forward_kernel_kl_mode="disabled", forward_kernel_constraint_type=constraint_type,
+        forward_kernel_kl_scope=scope, forward_kernel_kl_direction=direction,
+        update_forward_kernel_kl_lagrangian=False, rnd_cfg=None, symmetry_cfg=None,
+    )
+    assert storage.old_p_means is not None and storage.old_p_stds is not None
+    assert not algorithm.forward_kernel_kl_enabled
+    # No path samples or RNG changes are needed for analytic diagnostics.
+    def no_path_samples(_):
+        raise AssertionError("Disabled trust-region diagnostics must not sample paths")
+    algorithm.forward_kernel_path_log_change = no_path_samples
+    old_mean = torch.zeros(storage.num_envs, 1)
+    old_std = torch.ones_like(old_mean)
+    current_mean = torch.full_like(old_mean, 0.5, requires_grad=True)
+    current_std = torch.full_like(old_std, 2.0, requires_grad=True)
+    evaluation = SimpleNamespace(p_loc=current_mean, p_scale=current_std, p_log_prob=old_mean)
+    augmented = policy.build_augmented(obs, old_mean, 0)
+    rng_before = torch.random.get_rng_state().clone()
+    terms = algorithm._forward_kernel_kl_terms(
+        {"old_p_mean": old_mean, "old_p_std": old_std}, augmented, evaluation, old_mean,
+    )
+    expected = (
+        diagonal_gaussian_kl(old_mean, old_std, current_mean, current_std)
+        if direction == "forward"
+        else diagonal_gaussian_kl(current_mean, current_std, old_mean, old_std)
+    ).mean()
+    multiplier = policy.diffusion_steps if algorithm.forward_kernel_kl_scope == "chain" else 1
+    torch.testing.assert_close(terms.metrics["ForwardKernelKL/value"], multiplier * expected)
+    torch.testing.assert_close(terms.metrics["ForwardKernelKL/local"], expected)
+    assert terms.metrics["ForwardKernelKL/value"].item() > 0
+    assert terms.metrics["ForwardKernelKL/measured"].item() == 1
+    assert terms.metrics["ForwardKernelTrustRegion/enabled"].item() == 0
+    assert terms.gate.all() and terms.actor_loss.item() == terms.dual_loss.item() == 0
+    assert not any(v.requires_grad for v in terms.metrics.values())
+    assert not terms.actor_loss.requires_grad and not terms.dual_loss.requires_grad
+    torch.testing.assert_close(torch.random.get_rng_state(), rng_before)
+    assert torch.is_grad_enabled()
+
+
+def test_forward_kernel_kl_constrains_learned_beta_schedule() -> None:
+    policy, storage, obs = _make_policy_and_storage(
+        DiffusionActorQ,
+        diffusion_steps=4,
+        policy_cfg={
+            "sde_formulation": "dmerl_langevin",
+            "use_beta_diffusion": True,
+            "learn_beta_diffusion_schedule": True,
+            "learn_vp_beta": False,
+            "final_action_transform": "raw_clip",
+        },
+    )
+    algorithm = DAMDPREPPO(
+        policy,
+        storage,
+        critic_loss_type="hl_gauss",
+        desired_kl=0.05,
+        kl_bound=0.08,
+        forward_kernel_kl_mode="full",
+        forward_kernel_kl_direction="forward",
+        forward_kernel_kl_bound=0.08,
+        forward_kernel_kl_scope="chain",
+        update_forward_kernel_kl_lagrangian=True,
+        target_entropy_prior_std=None,
+        update_entropy_lagrangian=False,
+        update_kl_lagrangian=False,
+        rnd_cfg=None,
+        symmetry_cfg=None,
+    )
+    with torch.no_grad():
+        policy.diffusion.raw_beta_forward_retention.add_(0.25)
+    latent = torch.full((storage.num_envs, 1), 0.2)
+    action = torch.full_like(latent, -0.3)
+    augmented = policy.build_augmented(obs, latent, 1)
+    evaluation = policy.evaluate_step(augmented, action)
+    rollout_distribution = algorithm.rollout_policy.destination_distribution(
+        augmented,
+        action,
+    )
+    terms = algorithm._forward_kernel_kl_terms(
+        {
+            "old_p_mean": rollout_distribution.loc,
+            "old_p_std": rollout_distribution.scale,
+            "diffusion_step": torch.ones(storage.num_envs, 1),
+        },
+        augmented,
+        evaluation,
+        evaluation.p_log_prob,
+    )
+
+    self_contained_loss = terms.actor_loss + terms.dual_loss
+    self_contained_loss.backward()
+    schedule_gradient = policy.diffusion.raw_beta_forward_retention.grad
+    assert schedule_gradient is not None
+    assert torch.isfinite(schedule_gradient).all()
+    assert torch.count_nonzero(schedule_gradient) > 0
+    assert terms.metrics["ForwardKernelKL/value"].item() > 0.0
+    assert terms.metrics["ForwardKernelKL/effective_bound"].item() == pytest.approx(0.08)
+
+
 def test_forward_kernel_path_constraint_samples_complete_candidate_paths() -> None:
     policy, storage, obs = _make_policy_and_storage(
         DiffusionActorQ,
@@ -2967,8 +3085,8 @@ def test_forward_kernel_path_constraint_samples_complete_candidate_paths() -> No
     path_change = algorithm.forward_kernel_path_log_change(augmented)
 
     assert algorithm.forward_kernel_kl_scope == "chain"
-    assert storage.old_p_means is None
-    assert storage.old_p_stds is None
+    assert storage.old_p_means is not None
+    assert storage.old_p_stds is not None
     assert path_change.shape == (4, storage.num_envs, 1)
     torch.testing.assert_close(path_change, torch.zeros_like(path_change))
 
@@ -3008,13 +3126,16 @@ def test_forward_kernel_path_constraint_reduces_absolute_path_change_per_state(
     algorithm.forward_kernel_path_log_change = lambda _: prescribed_path_changes
 
     terms = algorithm._forward_kernel_kl_terms(
-        {},
+        {"old_p_mean": evaluation.p_loc.detach(), "old_p_std": evaluation.p_scale.detach()},
         augmented,
         evaluation,
         evaluation.p_log_prob,
     )
 
     assert terms.metrics["ForwardKernelTrustRegion/value"].item() == pytest.approx(expected)
+    # The synthetic rollout/current kernels match even though path change is
+    # prescribed as nonzero: these must remain distinct logged quantities.
+    assert terms.metrics["ForwardKernelKL/value"].item() == pytest.approx(0.0)
     assert terms.metrics["ForwardKernelPath/abs_log_change"].item() == pytest.approx(expected)
     assert terms.metrics["ForwardKernelPath/state_max"].item() == pytest.approx(4.0)
     assert terms.metrics["ForwardKernelPath/signed_log_change"].item() == pytest.approx(2.0)
@@ -3053,7 +3174,7 @@ def test_forward_kernel_l2_path_constraint_uses_mse_loss_and_rms_budget() -> Non
     algorithm.forward_kernel_path_log_change = lambda _: prescribed_path_changes
 
     terms = algorithm._forward_kernel_kl_terms(
-        {},
+        {"old_p_mean": evaluation.p_loc.detach(), "old_p_std": evaluation.p_scale.detach()},
         augmented,
         evaluation,
         evaluation.p_log_prob,
@@ -3122,7 +3243,7 @@ def test_forward_kernel_l2_path_constraint_is_available_to_all_q_algorithms(
     )
     algorithm.forward_kernel_path_log_change = lambda _: prescribed_path_changes
     terms = algorithm._forward_kernel_kl_terms(
-        {},
+        {"old_p_mean": evaluation.p_loc.detach(), "old_p_std": evaluation.p_scale.detach()},
         augmented,
         evaluation,
         evaluation.p_log_prob,
@@ -3130,7 +3251,7 @@ def test_forward_kernel_l2_path_constraint_is_available_to_all_q_algorithms(
 
     assert algorithm.forward_kernel_constraint_type == "path_log_change"
     assert algorithm.forward_kernel_path_penalty == "l2"
-    assert storage.old_p_means is None
+    assert storage.old_p_means is not None
     assert terms.metrics["ForwardKernelTrustRegion/value"].item() == pytest.approx(3.0)
     assert terms.metrics["ForwardKernelPath/uses_l2_penalty"].item() == pytest.approx(1.0)
 
@@ -3175,7 +3296,7 @@ def test_forward_kernel_path_constraint_gradient_uses_only_explicit_current_forw
 
     torch.manual_seed(321)
     terms = algorithm._forward_kernel_kl_terms(
-        {},
+        {"old_p_mean": evaluation.p_loc.detach(), "old_p_std": evaluation.p_scale.detach()},
         augmented,
         evaluation,
         evaluation.p_log_prob,

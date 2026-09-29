@@ -1,0 +1,65 @@
+runner:
+  class_name: OnPolicyRunner
+  num_steps_per_env: 64
+  max_iterations: 1
+  seed: 0
+  init_at_random_ep_len: true
+  log_interval_percent: 2.0
+  obs_groups:
+    policy:
+    - policy
+    critic:
+    - policy
+  save_interval: 1
+  experiment_name: ppo_turning_double_well
+  run_name: ''
+  logger: tensorboard
+  env:
+    kind: turning_double_well
+    factory: rsl_rl.env.turning_double_well:make_turning_double_well_env
+    num_envs: 64
+    max_episode_length: 100
+    step_size: 1.0
+    reset_mode: random
+    well_height: 0.85
+    action_transform: bounded
+  policy:
+    class_name: ActorCritic
+    activation: elu
+    actor_obs_normalization: false
+    critic_obs_normalization: false
+    actor_hidden_dims:
+    - 64
+    - 64
+    critic_hidden_dims:
+    - 64
+    - 64
+    init_noise_std: 0.5
+    noise_std_type: log
+    state_dependent_std: true
+    distribution_type: tanh
+    action_lower_bound: -1.0
+    action_upper_bound: 1.0
+  algorithm:
+    class_name: PPO
+    learning_rate: 0.0003
+    num_learning_epochs: 1
+    num_mini_batches: 1
+    schedule: adaptive
+    value_loss_coef: 1.0
+    clip_param: 0.2
+    use_clipped_value_loss: true
+    desired_kl: 0.01
+    entropy_coef: 0.005
+    gamma: 0.99
+    lam: 0.95
+    max_grad_norm: 1.0
+    normalize_advantage_per_mini_batch: false
+    normalize_rewards: true
+    reward_norm_use_ema: true
+    reward_norm_ema_alpha: 0.01
+    reward_norm_gamma: null
+    reward_norm_eps: 1.0e-08
+    reward_norm_clip: null
+    rnd_cfg: null
+    symmetry_cfg: null

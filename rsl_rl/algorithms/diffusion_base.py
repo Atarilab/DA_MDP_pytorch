@@ -136,7 +136,6 @@ class DiffusionAlgorithmBase:
 
     uses_q_critic = False
     environment_action_transform = None
-    include_prior_log_prob_in_returns = False
 
     def __init__(
         self,
@@ -641,9 +640,6 @@ class DiffusionAlgorithmBase:
 
     def _collection_prior(self, obs: TensorDict) -> torch.Tensor:
         actor_state = self.policy.get_actor_state(obs)
-        if self._prior_is_state_dependent:
-            self._prior_cache = None
-            return self.policy.sample_prior(actor_state)
         if self._prior_cache is not None and self._prior_cache.shape == (
             actor_state.shape[0],
             self.policy.num_actions,
@@ -653,14 +649,6 @@ class DiffusionAlgorithmBase:
             return prior
         self._prior_cache = None
         return self.policy.sample_prior(actor_state)
-
-    @property
-    def _prior_is_state_dependent(self) -> bool:
-        diffusion = self.policy.diffusion
-        return bool(
-            diffusion.prior_network is not None
-            and diffusion.prior_state_dependent
-        )
 
     def _critic_at_transition(
         self,
@@ -734,6 +722,8 @@ class DiffusionAlgorithmBase:
         self,
         bootstrap_obs: TensorDict,
         next_prior: torch.Tensor,
+        *,
+        auxiliary_successor_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         augmented = self.policy.build_augmented(
             bootstrap_obs,
@@ -741,6 +731,7 @@ class DiffusionAlgorithmBase:
             0,
             update_normalization=False,
         )
+        next_action = None
         with torch.no_grad():
             value = (
                 self.policy.value(augmented)
@@ -749,20 +740,21 @@ class DiffusionAlgorithmBase:
             )
             if self.policy.q_critic is not None:
                 next_transition = self.policy.sample_step(augmented)
+                next_action = next_transition.next_latent
                 q_value = self.policy.q_value(augmented, next_transition.next_latent)
                 successor_log_ratio = self.effective_log_ratio(
                     next_transition
                 )
-                if self.include_prior_log_prob_in_returns:
-                    successor_log_ratio = (
-                        successor_log_ratio
-                        + self.policy.prior_distribution(
-                            augmented.actor_state_normalized
-                        ).log_prob(next_prior).unsqueeze(-1)
-                    )
             else:
                 q_value = torch.zeros_like(value)
                 successor_log_ratio = torch.zeros_like(value)
+        if auxiliary_successor_mask is not None:
+            self.storage.add_auxiliary_successor(
+                self.storage.step + self.policy.diffusion_steps - 1,
+                augmented.as_dict(),
+                auxiliary_successor_mask,
+                next_action,
+            )
         return (
             value.detach(),
             q_value.detach(),
@@ -865,8 +857,12 @@ class DiffusionAlgorithmBase:
         # prior distribution is state independent. A state-dependent prior is
         # redrawn after act() updates and freezes the next state's normalizer.
         self._prior_cache = (
-            None if self._prior_is_state_dependent else next_prior
+            next_prior
         )
+        bootstrap_kwargs = {}
+        if self.critic_auxiliary_loss_coef > 0.0:
+            rollout_tail = self.storage.step + self.policy.diffusion_steps == self.storage.num_augmented_steps
+            bootstrap_kwargs["auxiliary_successor_mask"] = ~terminations & (bootstrap_boundaries | rollout_tail)
         (
             final_value_bootstrap,
             final_q_bootstrap,
@@ -874,6 +870,7 @@ class DiffusionAlgorithmBase:
         ) = self._next_bootstraps(
             bootstrap_obs,
             next_prior,
+            **bootstrap_kwargs,
         )
 
         rows: list[DiffusionTransition] = []
@@ -946,24 +943,6 @@ class DiffusionAlgorithmBase:
                 * temperature
                 * entropy_log_ratio
             )
-            if (
-                not self.uses_q_critic
-                and self.include_prior_log_prob_in_returns
-                and step == 0
-            ):
-                with torch.no_grad():
-                    prior_log_probability = self.policy.prior_distribution(
-                        transition.augmented.actor_state_normalized
-                    ).log_prob(transition.augmented.latent)
-                # The initial draw is on the generated path, hence its soft
-                # reward contribution is -tau log nu_omega(x_0 | s), exactly
-                # once per diffusion chain.
-                soft_reward = (
-                    soft_reward
-                    - entropy_weight
-                    * temperature
-                    * prior_log_probability.detach().view(-1)
-                )
             chain_return_rewards.append(
                 soft_reward
                 if self.include_entropy_in_returns
@@ -1134,7 +1113,25 @@ class DiffusionAlgorithmBase:
     def _advance_policy_snapshots(self) -> None:
         self.rollout_policy.load_state_dict(self.policy.state_dict())
         _frozen(self.rollout_policy)
+        self._prepare_auxiliary_successors()
         self._snapshots_ready = True
+
+    @torch.no_grad()
+    def _prepare_auxiliary_successors(self) -> None:
+        """Encode retained successors once with the newly frozen rollout critic."""
+        targets = []
+        for successor in self.storage.auxiliary_successors:
+            augmented = DiffusionAugmentedObservation.from_dict(
+                _as_plain_mapping(self._tree_to_mapping(successor.observations))
+            )
+            if self.uses_q_critic:
+                if successor.actions is None:
+                    raise RuntimeError("Q auxiliary successors require their sampled bootstrap actions.")
+                features = self.rollout_policy.q_value_with_aux(augmented, successor.actions).features
+            else:
+                features = self.rollout_policy.value_with_aux(augmented).features
+            targets.append(features.detach())
+        self.storage.auxiliary_successor_features = torch.cat(targets) if targets else None
 
     def sync_rollout_policy_to_current(self) -> None:
         state = self.policy.state_dict()
@@ -1160,6 +1157,23 @@ class DiffusionAlgorithmBase:
             ),
             "timestep_moment_updates": self._timestep_moment_updates,
         }
+
+    def training_state_dict(self) -> dict[str, Any]:
+        """Non-module state needed when the simulator continues, not resets."""
+        from rsl_rl.utils.checkpoint_state import copy_state
+        if self.storage.step != 0:
+            raise RuntimeError("Runtime checkpoints require a completed rollout/update.")
+        return copy_state({"prior_cache": self._prior_cache,
+                           "learning_rate": self.learning_rate,
+                           "last_reward_scale": self._last_reward_scale,
+                           "last_critic_unit_conversion": self._last_critic_unit_conversion})
+
+    def load_training_state_dict(self, state: dict[str, Any]) -> None:
+        from rsl_rl.utils.checkpoint_state import copy_state
+        self._prior_cache = copy_state(state["prior_cache"], self.device)
+        self.learning_rate = float(state["learning_rate"])
+        self._last_reward_scale = float(state["last_reward_scale"])
+        self._last_critic_unit_conversion = float(state["last_critic_unit_conversion"])
 
     def load_policy_snapshot_state_dict(
         self,
@@ -1297,8 +1311,9 @@ class DiffusionAlgorithmBase:
             self.storage.step,
             device=self.device,
         ).view(-1, 1).expand(-1, self.storage.num_envs)
-        valid_next = flat_steps + 1 < self.storage.step
-        valid_next &= ~self.storage.boundaries[active].squeeze(-1)
+        environments = torch.arange(self.storage.num_envs, device=self.device).expand_as(flat_steps)
+        stored_next, retained_next = self._auxiliary_successor_masks(flat_steps, environments)
+        valid_next = stored_next | retained_next
         final_step = (
             self.storage.diffusion_steps[active].squeeze(-1)
             == self.policy.diffusion_steps - 1
@@ -1308,7 +1323,8 @@ class DiffusionAlgorithmBase:
             valid_next.sum(),
             (valid_next & final_step).sum(),
             reward_mask.sum(),
-            valid_next.new_tensor(valid_next.numel()),
+            # valid_next is boolean; preserve the row count rather than True.
+            valid_next.new_tensor(valid_next.numel(), dtype=torch.long),
         ]).to(dtype=torch.float32)
         if self.is_multi_gpu:
             torch.distributed.all_reduce(
@@ -1653,6 +1669,24 @@ class DiffusionAlgorithmBase:
         finally:
             self.policy.set_critic_grad(True)
 
+    def _auxiliary_successor_masks(
+        self,
+        steps: torch.Tensor,
+        environments: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Use stored continuations or retained bootstrap successors, never reset rows."""
+        terminations = self.storage.terminations[steps, environments].squeeze(-1)
+        boundaries = (
+            self.storage.dones[steps, environments].squeeze(-1)
+            | self.storage.truncations[steps, environments].squeeze(-1)
+            | terminations
+        )
+        stored = (steps + 1 < self.storage.step) & ~boundaries
+        indices = self.storage.auxiliary_successor_indices
+        retained = torch.zeros_like(stored) if indices is None else indices[steps, environments] >= 0
+        retained &= ~stored & ~terminations
+        return stored, retained
+
     def _critic_auxiliary_loss(
         self,
         batch: Mapping[str, Any],
@@ -1673,12 +1707,12 @@ class DiffusionAlgorithmBase:
         flat_step = batch["augmented_step_index"].view(-1).long()
         env_index = batch["environment_index"].view(-1).long()
         next_step = flat_step + 1
-        valid_next = next_step < self.storage.step
-        valid_next &= ~batch["boundary"].view(-1).bool()
+        stored_next, retained_next = self._auxiliary_successor_masks(flat_step, env_index)
+        valid_next = stored_next | retained_next
 
         feature_target = torch.zeros_like(predicted_next_features)
-        if valid_next.any():
-            selected = valid_next.nonzero(as_tuple=False).squeeze(-1)
+        if stored_next.any():
+            selected = stored_next.nonzero(as_tuple=False).squeeze(-1)
             selected_step = next_step[selected]
             selected_env = env_index[selected]
             next_serialized = self._index_storage_tree(
@@ -1699,6 +1733,12 @@ class DiffusionAlgorithmBase:
                 else:
                     next_features = self.rollout_policy.value_with_aux(next_augmented).features
             feature_target[selected] = next_features
+        if retained_next.any():
+            targets = self.storage.auxiliary_successor_features
+            if targets is None:
+                raise RuntimeError("Auxiliary successor targets must be prepared with the rollout critic snapshot.")
+            indices = self.storage.auxiliary_successor_indices[flat_step[retained_next], env_index[retained_next]]
+            feature_target[retained_next] = targets[indices].detach()
 
         dtype = evaluation.value.dtype
         immediate_mask = valid_next.to(dtype).unsqueeze(-1)
@@ -1996,8 +2036,6 @@ class DiffusionAlgorithmBase:
         modules: list[nn.Module] = [self.policy.diffusion.reverse_control]
         if self.policy.diffusion.q_gradient_scale is not None:
             modules.append(self.policy.diffusion.q_gradient_scale)
-        if self.policy.diffusion.prior_network is not None:
-            modules.append(self.policy.diffusion.prior_network)
         critic = self.policy.q_critic if self.uses_q_critic else self.policy.value_critic
         if critic is not None:
             modules.extend((critic.backbone, critic.value_head))
@@ -2049,7 +2087,18 @@ class DiffusionAlgorithmBase:
         actor_output.loss.backward()
         if self.is_multi_gpu:
             self.reduce_parameters()
-        nn.utils.clip_grad_norm_(self.policy.actor_parameters(), self.max_grad_norm)
+        nn.utils.clip_grad_norm_(self.policy.diffusion.parameters(), self.max_grad_norm)
+        # Keep dual residuals out of the actor norm and independent of each
+        # other. Each multiplier is scalar, so its L2 clipping is a clamp;
+        # this also avoids squaring very large finite FP32 dual gradients.
+        for dual in (
+            self.policy.log_alpha_temp,
+            self.policy.log_alpha_kl,
+            self.policy.log_alpha_forward_kernel_kl,
+            self.policy.log_alpha_prior_kl,
+        ):
+            if dual.grad is not None:
+                dual.grad.clamp_(min=-self.max_grad_norm, max=self.max_grad_norm)
         self.optimizer.step()
         temperature_clip_metrics = self._apply_temperature_update_clip()
         actor_output = ActorLossOutput(

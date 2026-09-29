@@ -1,0 +1,135 @@
+# Paper configuration with the complete training budget.
+# See docs/configurations.md for provenance and evaluation.
+
+runner:
+  class_name: OnPolicyRunner
+  num_steps_per_env: 128
+  max_iterations: null
+  max_env_steps: 100139008
+  seed: 1
+  init_at_random_ep_len: true
+  log_interval_percent: 0.5
+  obs_groups:
+    policy:
+    - policy
+    critic:
+    - critic
+  save_interval: 25
+  experiment_name: da_reppo
+  run_name: ''
+  logger: tensorboard
+  env:
+    kind: maniskill3
+    task_id: StackCubeSymmetricTrain-v1
+    task_modules:
+    - examples.maniskill3_multimodal_tasks
+    num_envs: 1024
+    max_episode_length: 50
+    bootstrap_on_success: true
+    sample_stacking_order: false
+    stack_observation_mode: balanced
+    obs_mode: state
+    reward_mode: normalized_dense
+    control_mode: pd_joint_delta_pos
+    render_backend: none
+    clip_actions: 1.0
+    action_transform: none
+    record_metrics: true
+  policy:
+    class_name: DiffusionActorQ
+    stackcube_permutation_invariant: true
+    action_chunk_size: 1
+    dmerl_architecture: true
+    dmerl_duplicate_raw_latent: true
+    dmerl_actor_layer_norm: true
+    dmerl_actor_residual: true
+    activation: gelu
+    actor_obs_normalization: true
+    critic_obs_normalization: true
+    actor_latent_normalization: true
+    critic_latent_normalization: false
+    normalization_epsilon: 0.01
+    actor_hidden_dims:
+    - 512
+    - 512
+    - 512
+    critic_hidden_dims:
+    - 512
+    - 512
+    diffusion_steps: 8
+    prior_std: 2.5
+    sde_formulation: dmerl_langevin
+    dt: 0.125
+    dt_schedule: released_cosine
+    normalize_dt: true
+    friction: 1.0
+    learn_dt: false
+    per_step_dt: false
+    learn_friction: true
+    per_step_friction: false
+    learn_eta: false
+    reuse_terminal_diffusion_coefficient: true
+    use_shared_transition_coefficient: false
+    final_action_clip: 0.999
+    final_action_transform: tanh_clip
+    learn_destination: false
+    num_time_frequencies: 32
+    control_output_clip: 1.0e4
+    q_output_type: hl_gauss
+    num_critic_bins: 301
+    vmin: -10.0
+    vmax: 10.0
+    critic_auxiliary_heads: true
+    init_alpha_temp: 0.01
+    init_alpha_kl: 0.3
+  algorithm:
+    class_name: DAMDPREPPO
+    learning_rate: 0.0003
+    temperature_lr: 0.000212132034355964
+    lagrangian_lr: 0.000212132034355964
+    num_learning_epochs: 8
+    num_mini_batches: 64
+    diffusion_timestep_sampling: full
+    num_sampled_diffusion_steps: null
+    timestep_loss_second_moment_decay: 0.95
+    timestep_uniform_mix: 0.1
+    gamma: 0.8
+    lam: 0.98
+    discount_mode: environment_time
+    scale_gae_lambda_with_action_chunk: false
+    value_loss_coef: 1.0
+    max_grad_norm: 0.5
+    schedule: fixed
+    desired_kl: 0.1
+    critic_loss_type: hl_gauss
+    normalize_advantage_per_mini_batch: false
+    target_entropy: null
+    target_entropy_factor: -4.0
+    target_entropy_prior_std: 3.0
+    kl_bound: 0.08
+    scale_kl_bound_by_action_chunk_size: false
+    kl_scope: chain
+    actor_kl_clip_mode: clipped
+    consecutive_kl_direction: forward
+    kl_estimator: analytic
+    kl_num_samples: 4
+    forward_kernel_kl_mode: disabled
+    update_forward_kernel_kl_lagrangian: false
+    use_q_gradient_drift: true
+    use_target_score_guidance: true
+    use_prior_terminal_q_guidance: false
+    langevin_guidance_schedule: cosine
+    learn_langevin_guidance_schedule: false
+    q_gradient_clip: 100.0
+    drift_output_clip: 10000.0
+    update_entropy_lagrangian: true
+    update_kl_lagrangian: true
+    use_log_dual_loss: false
+    include_entropy_in_returns: true
+    entropy_reward_mode: masked_discounted
+    critic_auxiliary_loss_coef: 0.05
+    critic_auxiliary_alpha: 0.98
+    normalize_rewards: false
+    reward_norm_clip: null
+    rnd_cfg: null
+    symmetry_cfg: null

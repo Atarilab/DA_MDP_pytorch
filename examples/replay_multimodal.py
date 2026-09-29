@@ -155,7 +155,7 @@ def _load_policy(config: Path, checkpoint: Path) -> tuple[dict, Any, dict[str, i
     train_cfg["seed"] = ENVIRONMENT_SEED
     train_cfg["env"]["num_envs"] = 1
     seed_everything(POLICY_SEED)
-    loader, close, _ = build_env("auto", train_cfg, "cuda:0")
+    loader, close, _ = build_env("auto", train_cfg, "cuda:0", checkpoint_evaluation=True)
     try:
         observations = loader.get_observations()
         dimensions = {
@@ -354,7 +354,7 @@ def main() -> None:
         env_kwargs["test_block_yaw"] = math.radians(args.test_block_yaw_degrees)
         eval_cfg["env"]["env_kwargs"] = env_kwargs
 
-    env, close, backend = build_env("auto", eval_cfg, "cuda:0")
+    env, close, backend = build_env("auto", eval_cfg, "cuda:0", checkpoint_evaluation=True)
     action_chunk_size = resolve_action_chunk_size(train_cfg["policy"].get("action_chunk_size", 1))
     task = _find_task_env(env, task_kind)
     try:

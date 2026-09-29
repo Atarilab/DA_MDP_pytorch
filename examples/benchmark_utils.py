@@ -229,7 +229,7 @@ def runtime_metadata(repo_root: pathlib.Path, device: str) -> dict[str, Any]:
         )
     }
 
-    commit = os.environ.get("CLUSTER_RUN_GIT_COMMIT")
+    commit = None
     dirty = None
     release_name = repo_root.resolve().name
     if commit is None and re.fullmatch(r"[0-9a-f]{40}", release_name):
@@ -273,9 +273,6 @@ def runtime_metadata(repo_root: pathlib.Path, device: str) -> dict[str, Any]:
         "git_dirty": dirty,
         "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
         "slurm_array_task_id": os.environ.get("SLURM_ARRAY_TASK_ID"),
-        "cluster_run_study_id": os.environ.get("CLUSTER_RUN_STUDY_ID"),
-        "cluster_run_study_run_id": os.environ.get("CLUSTER_RUN_STUDY_RUN_ID"),
-        "cluster_run_study_variant": os.environ.get("CLUSTER_RUN_STUDY_VARIANT"),
         "benchmark_gpu_share": float(os.environ.get("BENCHMARK_GPU_SHARE", "1")),
         "packages": packages,
         "torch_cuda_version": torch.version.cuda,

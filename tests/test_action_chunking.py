@@ -303,9 +303,9 @@ def test_logger_counts_chunk_steps_with_vector_shaped_episode_buffers() -> None:
 @pytest.mark.parametrize(
     "config_name",
     [
-        "example_config_da_mdp_ppo_turning_double_well_smoke.yaml",
-        "example_config_da_mdp_reppo_turning_double_well_smoke.yaml",
-        "example_config_da_mdp_wpo_turning_double_well_smoke.yaml",
+        "checks/da_ppo_turning_double_well.yaml",
+        "checks/da_reppo_turning_double_well.yaml",
+        "checks/da_wpo_turning_double_well.yaml",
     ],
 )
 def test_runner_applies_action_chunking_to_every_da_mdp_algorithm_and_counts_real_steps(

@@ -416,7 +416,7 @@ def run_training(args: argparse.Namespace) -> None:
             resume_path = args.resume_from.resolve()
             if not resume_path.is_file():
                 raise FileNotFoundError(f"Resume checkpoint does not exist: {resume_path}")
-            runner.load(str(resume_path), map_location=args.device)
+            runner.load(str(resume_path), map_location=args.device, restore_training_state=True)
             # Checkpoints record the most recently completed iteration.  Start
             # at the following iteration rather than repeating its update.
             runner.current_learning_iteration += 1

@@ -8,7 +8,7 @@ visible.  No pandas or seaborn dependency is required.
 
 Example:
     uv run --extra mujoco-playground python examples/plot_da_mdp_hyperparameters.py \
-        --entity sanokows \
+        --entity YOUR_WANDB_ENTITY \
         --project freppo_da_mdp_sde_discount_tempdual_50m_gamma099_lameach \
         --output-dir plots/da_mdp_gamma099_lameach
 
@@ -1106,7 +1106,7 @@ def generate_report(
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--entity", default="sanokows", help="W&B entity/username")
+    parser.add_argument("--entity", required=True, help="W&B entity/username")
     parser.add_argument(
         "--project",
         action="append",

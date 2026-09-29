@@ -14,7 +14,8 @@ from torch import nn
 class EmpiricalNormalization(nn.Module):
     """Normalize mean and variance of values based on empirical values."""
 
-    def __init__(self, shape: int | tuple[int] | list[int], eps: float = 1e-2, until: int | None = None) -> None:
+    def __init__(self, shape: int | tuple[int] | list[int], eps: float = 1e-2, until: int | None = None,
+                 feature_permutation=None) -> None:
         """Initialize EmpiricalNormalization module.
 
         .. note:: The normalization parameters are computed over the whole batch, not for each environment separately.
@@ -31,6 +32,13 @@ class EmpiricalNormalization(nn.Module):
         self.register_buffer("_var", torch.ones(shape).unsqueeze(0))
         self.register_buffer("_std", torch.ones(shape).unsqueeze(0))
         self.register_buffer("count", torch.tensor(0, dtype=torch.long))
+        permutation = None if feature_permutation is None else torch.tensor(feature_permutation, dtype=torch.long)
+        if permutation is not None:
+            identity = torch.arange(self._mean.shape[-1])
+            if (permutation.shape != identity.shape or not torch.equal(permutation.sort().values, identity)
+                    or not torch.equal(permutation[permutation], identity)):
+                raise ValueError("feature_permutation must be an involutive permutation.")
+        self.register_buffer("feature_permutation", permutation, persistent=False)
 
     @property
     def mean(self) -> torch.Tensor:
@@ -57,6 +65,11 @@ class EmpiricalNormalization(nn.Module):
         rate = count_x / self.count
         var_x = torch.var(x, dim=0, unbiased=False, keepdim=True)
         mean_x = torch.mean(x, dim=0, keepdim=True)
+        if self.feature_permutation is not None:
+            other_mean = mean_x.index_select(-1, self.feature_permutation)
+            other_var = var_x.index_select(-1, self.feature_permutation)
+            var_x = (var_x + other_var) * .5 + (mean_x - other_mean).square() * .25
+            mean_x = (mean_x + other_mean) * .5
         delta_mean = mean_x - self._mean
         self._mean += rate * delta_mean
         self._var += rate * (var_x - self._var + delta_mean * (mean_x - self._mean))

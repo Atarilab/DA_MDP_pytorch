@@ -158,6 +158,14 @@ class DiffusionTransition:
     q_bootstrap_value: torch.Tensor | None = None
 
 
+@dataclass(frozen=True)
+class AuxiliarySuccessor:
+    """Observed bootstrap successors missing from the ordinary rollout rows."""
+
+    observations: TensorTree
+    actions: torch.Tensor | None
+
+
 class DiffusionRolloutStorage:
     """Rollout storage for fixed-length diffusion chains and feed-forward policies."""
 
@@ -248,8 +256,47 @@ class DiffusionRolloutStorage:
         self.q_advantages = torch.zeros(scalar_shape, device=self.device)
         self.q_targets = torch.zeros(scalar_shape, device=self.device)
 
+        # Only timeout/success-bootstrap rows and the rollout tail need extra
+        # observations. The index maps source rows to this compact target list.
+        self.auxiliary_successors: list[AuxiliarySuccessor] = []
+        self.auxiliary_successor_indices: torch.Tensor | None = None
+        self.auxiliary_successor_features: torch.Tensor | None = None
+        self._num_auxiliary_successors = 0
+
         self.step = 0
         self._targets_computed = False
+
+    def add_auxiliary_successor(
+        self,
+        step: int,
+        observations: TensorTree,
+        mask: torch.Tensor,
+        actions: torch.Tensor | None = None,
+    ) -> None:
+        """Retain selected successors and their collection-time normalization."""
+        environments = mask.view(-1).nonzero(as_tuple=False).squeeze(-1)
+        count = environments.numel()
+        if count == 0:
+            return
+        if self.auxiliary_successor_indices is None:
+            self.auxiliary_successor_indices = torch.full(
+                (self.num_augmented_steps, self.num_envs), -1, dtype=torch.long, device=self.device
+            )
+
+        def select(tree: TensorTree) -> TensorTree:
+            if isinstance(tree, (torch.Tensor, TensorDictBase)):
+                return tree[environments].detach().clone()
+            return {key: select(value) for key, value in tree.items()}
+
+        self.auxiliary_successors.append(AuxiliarySuccessor(
+            observations=select(observations),
+            actions=None if actions is None else actions[environments].detach().clone(),
+        ))
+        self.auxiliary_successor_indices[step, environments] = torch.arange(
+            self._num_auxiliary_successors, self._num_auxiliary_successors + count, device=self.device
+        )
+        self._num_auxiliary_successors += count
+        self.auxiliary_successor_features = None
 
     def enable_forward_kernel_parameter_storage(self) -> None:
         """Allocate rollout destination parameters only for an enabled KL."""
@@ -765,6 +812,10 @@ class DiffusionRolloutStorage:
     def clear(self) -> None:
         self.step = 0
         self._targets_computed = False
+        self.auxiliary_successors.clear()
+        self.auxiliary_successor_indices = None
+        self.auxiliary_successor_features = None
+        self._num_auxiliary_successors = 0
 
     def _require_nonempty(self) -> None:
         if self.step == 0:

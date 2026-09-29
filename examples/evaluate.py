@@ -169,6 +169,7 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
         env_backend="auto",
         train_cfg=train_cfg,
         device=args.device,
+        checkpoint_evaluation=True,
     )
     try:
         runner = OnPolicyRunner(env=env, train_cfg=train_cfg, log_dir=None, device=args.device)

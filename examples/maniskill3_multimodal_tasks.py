@@ -352,7 +352,8 @@ class _SymmetricStackCubeMixin:
         self,
         *args: Any,
         sample_stacking_order: bool = False,
-        stack_observation_mode: str = "legacy",
+        stack_observation_mode: str = "balanced",
+        legacy_checkpoint_evaluation: bool = False,
         **kwargs: Any,
     ) -> None:
         """Optionally sample an observable A-on-B/B-on-A goal per episode.
@@ -367,6 +368,12 @@ class _SymmetricStackCubeMixin:
         self.sample_stacking_order = bool(sample_stacking_order)
         if stack_observation_mode not in ("legacy", "balanced"):
             raise ValueError("stack_observation_mode must be 'legacy' or 'balanced'.")
+        if stack_observation_mode != "balanced" and not legacy_checkpoint_evaluation:
+            raise ValueError(
+                "StackCube training requires stack_observation_mode='balanced'. "
+                "Legacy observations are available only for old-checkpoint evaluation."
+            )
+        self.legacy_checkpoint_evaluation = bool(legacy_checkpoint_evaluation)
         # Preserve the input layout of existing checkpoints. New balanced
         # experiments omit the discontinuous nearest-object selector: at an
         # equidistant state it arbitrarily points toward cube A. Both object

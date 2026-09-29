@@ -1329,7 +1329,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--root",
         type=pathlib.Path,
-        default=pathlib.Path("cluster_runs/mujoco_benchmark"),
+        default=pathlib.Path("outputs/mujoco"),
         help="Local benchmark result tree.",
     )
     parser.add_argument(

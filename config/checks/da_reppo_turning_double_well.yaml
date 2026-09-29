@@ -1,0 +1,93 @@
+runner:
+  class_name: OnPolicyRunner
+  num_steps_per_env: 64
+  max_iterations: 1
+  seed: 0
+  init_at_random_ep_len: true
+  log_interval_percent: 2.0
+  obs_groups:
+    policy:
+    - policy
+    critic:
+    - policy
+  save_interval: 1
+  experiment_name: da_reppo_turning_double_well
+  run_name: ''
+  logger: tensorboard
+  env:
+    kind: turning_double_well
+    factory: rsl_rl.env.turning_double_well:make_turning_double_well_env
+    num_envs: 64
+    max_episode_length: 100
+    step_size: 1.0
+    reset_mode: random
+    well_height: 0.85
+    action_transform: bounded
+  policy:
+    class_name: DiffusionActorQ
+    activation: elu
+    actor_obs_normalization: true
+    critic_obs_normalization: true
+    actor_latent_normalization: true
+    critic_latent_normalization: true
+    actor_hidden_dims:
+    - 64
+    - 64
+    critic_hidden_dims:
+    - 64
+    - 64
+    diffusion_steps: 8
+    prior_std: 2.2
+    sde_formulation: paper_vp
+    vp_beta_start: 0.1
+    vp_beta_end: 1.0
+    learn_vp_beta: true
+    vp_auto_dt: true
+    vp_total_time: 1.0
+    learn_vp_dt: false
+    vp_noise_scale: 2.2
+    final_action_transform: tanh_clip
+    learn_destination: false
+    num_time_frequencies: 16
+    control_output_clip: 1.0e4
+    q_output_type: hl_gauss
+    num_critic_bins: 301
+    vmin: -100.0
+    vmax: 200.0
+    critic_auxiliary_heads: true
+    init_alpha_temp: 0.01
+    init_alpha_kl: 0.3
+  algorithm:
+    class_name: DAMDPREPPO
+    learning_rate: 0.001
+    temperature_lr: 0.0003
+    lagrangian_lr: 0.0003
+    num_learning_epochs: 1
+    num_mini_batches: 64
+    gamma: 0.999
+    lam: 0.98
+    discount_mode: environment_time
+    value_loss_coef: 1.0
+    max_grad_norm: 0.5
+    schedule: fixed
+    desired_kl: 0.1
+    critic_loss_type: hl_gauss
+    normalize_advantage_per_mini_batch: false
+    target_entropy: null
+    target_entropy_prior_std: 3.0
+    kl_bound: 0.1
+    kl_scope: chain
+    use_clipped_objective: true
+    update_entropy_lagrangian: true
+    update_kl_lagrangian: true
+    use_log_dual_loss: false
+    critic_auxiliary_loss_coef: 0.25
+    critic_auxiliary_alpha: 0.98
+    normalize_rewards: false
+    reward_norm_use_ema: true
+    reward_norm_ema_alpha: 0.01
+    reward_norm_gamma: null
+    reward_norm_eps: 1.0e-08
+    reward_norm_clip: null
+    rnd_cfg: null
+    symmetry_cfg: null

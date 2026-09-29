@@ -65,7 +65,7 @@ For **MuJoCo Playground**, use:
 ```bash
 uv sync --locked --extra mujoco-playground
 uv run --locked --extra mujoco-playground python examples/train.py \
-  --config config/smoke/mujoco_playground_pendulum_swingup_da_mdp_ppo.yaml \
+  --config config/checks/mujoco_playground_pendulum_swingup_da_mdp_ppo.yaml \
   --device cuda:0 --max-iters 1
 ```
 
@@ -75,7 +75,7 @@ simulator backends, pass both extras to `uv sync` and `uv run`.
 For **IsaacLab**, first install its supported environment using the
 [IsaacLab instructions](https://isaac-sim.github.io/IsaacLab/main/source/setup/installation/index.html),
 then run `python -m pip install -e .` with that environment's Python. Run
-`python examples/train.py --config config/smoke/isaaclab_ant_da_mdp_ppo.yaml
+`python examples/train.py --config config/checks/isaaclab_ant_da_mdp_ppo.yaml
 --device cuda:0 --max-iters 1` inside that environment. Its dependency versions
 are managed by IsaacLab rather than this repository's `uv.lock`.
 
@@ -97,71 +97,81 @@ released checkpoints using this public implementation.
 policy seeds, sampler settings, and GIF generation. Checkpoints are release
 assets; no training is needed to replay them.
 
-## Where to find working configurations
+## Training configurations
 
-| Purpose | Location |
-|---|---|
-| Reproduce the GIF policies | [`config/demos/`](config/demos/) — exact model/environment settings, full training budgets |
-| Recommended StackCube training | [`config/benchmark/validated/`](config/benchmark/validated/README.md) — evaluated presets; start with γ = 0.9 |
-| Multimodal Agent / Turning Double Well | [`turning_double_well_protocol.yaml`](config/benchmark/turning_double_well_protocol.yaml) and the method configs it lists |
-| Check a simulator installation | [`config/smoke/`](config/smoke/) — short construction/training checks |
-| Algorithm settings and equations | [`config/algo/diffusion/`](config/algo/diffusion/README.md) |
+| Environment | DA:PPO | DA:REPPO | DA:WPO |
+|---|---|---|---|
+| MuJoCo Playground | [Reference](config/mujoco/da_ppo.yaml) | [Reference](config/mujoco/da_reppo.yaml) | [Reference](config/mujoco/da_wpo.yaml) |
+| G1 locomotion | [K=8](config/mujoco/g1/da_ppo_k8.yaml) | [K=8](config/mujoco/g1/da_reppo_k8.yaml) | [K=8](config/mujoco/g1/da_wpo_k8.yaml) |
+| StackCube | [Paper](config/maniskill/stackcube/da_ppo.yaml) | [Paper](config/maniskill/stackcube/da_reppo.yaml) | [Paper](config/maniskill/stackcube/da_wpo.yaml) |
+| PushT | [Experimental](config/maniskill/pusht/da_ppo.yaml) | [Paper](config/maniskill/pusht/da_reppo.yaml) | [Experimental](config/maniskill/pusht/da_wpo.yaml) |
 
-The validated StackCube γ = 0.9 preset recorded **97.7% fixed-test success over
-256 episodes**, at training seed 1 and source revision `a2bdfba`. The StackCube
-GIF uses a separate γ = 0.8 checkpoint to illustrate both modes; that 97.7%
-number does not describe the GIF checkpoint. See [demo provenance](docs/demos.md).
+G1 also includes K=2 and K=4 configurations. StackCube includes a
+[REPPO action-chunking configuration](config/maniskill/stackcube/da_reppo_chunk4.yaml).
+Paper presets preserve the experiment settings and use complete training
+budgets, including continuation stages. Current code includes subsequent
+correctness fixes; see [configuration provenance and evaluation](docs/configurations.md).
 
-Other files in `config/benchmark/` are research presets; their presence does
-not imply a completed or validated run. The indexed configurations above are
-the starting points for the demonstrations.
+The main continuous-control curves in the paper use JAX. The generic MuJoCo
+presets here are PyTorch references, not exact reproductions of those curves.
+PushT PPO/WPO are runnable comparison presets without established learning
+results. Installation checks do not establish policy performance.
 
-### Train a demo policy
+Train StackCube DA:REPPO with local TensorBoard logging:
 
 ```bash
 uv run --locked --extra maniskill3 python examples/train.py \
-  --config config/demos/stackcube_da_reppo.yaml \
-  --device cuda:0 --output-dir outputs/stackcube
+  --config config/maniskill/stackcube/da_reppo.yaml \
+  --device cuda:0 --seed 1 --output-dir outputs/stackcube
 ```
 
-For PushT, use `config/demos/pusht_da_reppo.yaml`. These are full GPU runs:
-50,069,504 environment interactions for StackCube and 200,278,016 for PushT.
-They use 1,024 environments; adjust this for available GPU memory, recognizing
-that it changes the training batch size and optimization behavior.
+For a short installation check, append `--num-envs 4 --num-steps-per-env 2
+--num-mini-batches 1 --max-iters 1`. These overrides change the training batch;
+remove them for the documented experiment. Full manipulation presets use
+1,024 environments and substantial GPU memory.
 
-Demo configs log locally with TensorBoard, so a W&B account is unnecessary:
+For MuJoCo, select the corresponding config and task:
 
 ```bash
-uv run --locked tensorboard --logdir outputs
+uv run --locked --extra mujoco-playground python examples/train.py \
+  --config config/mujoco/da_reppo.yaml --task-id CheetahRun \
+  --device cuda:0 --output-dir outputs/cheetah
 ```
 
-For a short installation check, append `--num-envs 8 --num-mini-batches 1
---max-iters 1`. Remove those overrides for the documented training budget.
-To use W&B, set `runner.logger: wandb` and your `runner.wandb_project` in a copy
-of the config. Some older research presets already select W&B.
+Evaluate a manipulation checkpoint on a fixed initial state:
 
-### Algorithms
+```bash
+uv run --locked --extra maniskill3 python examples/evaluate_maniskill3_trudi.py \
+  --config config/maniskill/stackcube/da_reppo.yaml \
+  --checkpoint outputs/stackcube/model_final.pt \
+  --task-id StackCubeSymmetricTest-v1 --sampling ode \
+  --num-rollouts 128 --output outputs/stackcube/fixed_state.json
+```
+
+Replace the checkpoint path with the actual saved filename. This fixed-state
+check is distinct from the paper's averages over many IID initial states.
+See the [evaluation protocols](docs/configurations.md#evaluation).
+
+The released GIF checkpoints use their own [demo configurations](docs/demos.md),
+including the older StackCube observation layout. Keep those configurations
+for replay; use the table above for new training.
+
+## Algorithms and development
 
 `examples/train.py` accepts `--algo da_mdp_ppo`, `da_mdp_reppo`, or `da_mdp_wpo`
-when selecting a default config. Conventional `ppo` and `reppo` baselines,
-and the action-space `dmerl_maxent_wpo` reference are also included.
-An explicit `--config` selects the algorithm through `runner.algorithm.class_name`.
+for the built-in CPU checks. With `--config`, the YAML selects the algorithm.
+Conventional PPO/REPPO and action-space maximum-entropy WPO baselines are
+available under `config/baselines/`.
 
-DA-MDP treats the diffusion denoising steps as decisions in an augmented MDP.
-The implementation supports action chunking and sampling diffusion timesteps
-during updates. See the [algorithm documentation](config/algo/diffusion/README.md)
-for the loss, score guidance, learned coefficients, and memory-related options.
-
-## Development and validation
+See the [algorithm documentation](config/algo/diffusion/README.md) for objectives,
+score guidance, diffusion samplers, and action chunking.
 
 ```bash
 uv run --locked pytest -q
 uv run --locked ruff check --select E4,E7,E9,F rsl_rl examples tools tests
 ```
 
-The initial release was checked with a fresh locked installation, the CPU
-training example, and GPU replay of both released demo checkpoints. See
-[validation details](docs/demos.md#validation).
+[Release validation](docs/validation.md) records the checks and their limits.
 
 ## Paper and attribution
 

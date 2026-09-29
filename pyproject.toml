@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "da-mdp-pytorch"
-version = "0.1.0"
+version = "0.2.0"
 keywords = ["reinforcement-learning", "diffusion", "robotics", "pytorch"]
 maintainers = [{ name="Sebastian Sanokowski" }]
 authors = [

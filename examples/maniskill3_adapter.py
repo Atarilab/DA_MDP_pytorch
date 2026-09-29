@@ -15,6 +15,7 @@ from examples.torch_vec_env_adapter import (
     native_reward_bounds,
 )
 from rsl_rl.env import RewardBounds, VecEnv
+from examples.stackcube_observations import STACKCUBE_TASKS, configure_stackcube_observations
 
 
 class ManiSkill3VecEnv(TorchVectorActionMixin, VecEnv):
@@ -70,6 +71,20 @@ class ManiSkill3VecEnv(TorchVectorActionMixin, VecEnv):
 
     def get_observations(self) -> TensorDict:
         return self._map_observations(self._observations)
+
+    def training_state_dict(self) -> dict:
+        from examples.maniskill3_checkpoint import capture
+        return capture(self)
+
+    def load_training_state_dict(self, state: dict) -> None:
+        from examples.maniskill3_checkpoint import restore
+        restore(self, state)
+
+    def validate_training_configuration(self) -> None:
+        if self.cfg.get("stack_observation_mode") == "legacy" or getattr(
+            self.unwrapped, "stack_observation_mode", None
+        ) == "legacy":
+            raise ValueError("Legacy StackCube observations are evaluation-only; train a fresh balanced model.")
 
     def get_reward_bounds(self) -> RewardBounds:
         return native_reward_bounds(self.env, source="maniskill_reward_range")
@@ -191,9 +206,12 @@ class ManiSkill3VecEnv(TorchVectorActionMixin, VecEnv):
         self.env.close()
 
 
-def make_env(env_cfg: dict, seed: int, device: str) -> ManiSkill3VecEnv:
+def make_env(
+    env_cfg: dict, seed: int, device: str, *, checkpoint_evaluation: bool = False
+) -> ManiSkill3VecEnv:
     """Create a state-based ManiSkill 3 benchmark environment."""
     cfg = dict(env_cfg)
+    configure_stackcube_observations(cfg, checkpoint_evaluation=checkpoint_evaluation)
     task_id = str(cfg.get("task_id") or "PickCube-v1")
     num_envs = int(cfg.get("num_envs", 256))
     torch_device = torch.device(device)
@@ -234,6 +252,8 @@ def make_env(env_cfg: dict, seed: int, device: str) -> ManiSkill3VecEnv:
     env_kwargs.setdefault("obs_mode", "state")
     env_kwargs.setdefault("render_backend", "none")
     env_kwargs.setdefault("sim_backend", _maniskill_sim_backend(torch_device))
+    if task_id in STACKCUBE_TASKS:
+        env_kwargs["legacy_checkpoint_evaluation"] = checkpoint_evaluation
     if cfg.get("max_episode_length") is not None:
         env_kwargs.setdefault("max_episode_steps", int(cfg["max_episode_length"]))
 

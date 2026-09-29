@@ -77,6 +77,20 @@ class Logger:
             else:
                 self.writer.store_config(env_cfg, self.cfg)
 
+    def training_state_dict(self) -> dict:
+        from rsl_rl.utils.checkpoint_state import copy_state
+        names = ("tot_timesteps", "tot_time", "ep_extras", "rewbuffer", "lenbuffer",
+                 "cur_reward_sum", "cur_episode_length", "erewbuffer", "irewbuffer",
+                 "cur_ereward_sum", "cur_ireward_sum")
+        return copy_state({name: getattr(self, name) for name in names if hasattr(self, name)})
+
+    def load_training_state_dict(self, state: dict) -> None:
+        from rsl_rl.utils.checkpoint_state import copy_state
+        for name, value in state.items():
+            if not hasattr(self, name):
+                raise ValueError(f"Unexpected logger runtime field: {name}")
+            setattr(self, name, copy_state(value, self.device))
+
     def process_env_step(
         self,
         rewards: torch.Tensor,

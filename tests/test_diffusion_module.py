@@ -485,6 +485,91 @@ class DiffusionModuleTest(unittest.TestCase):
         self.assertTrue(gradients)
         self.assertTrue(all(torch.isfinite(gradient).all() for gradient in gradients))
 
+    def test_bounded_beta_schedule_can_be_learned_with_fixed_prior_endpoint(self) -> None:
+        observations = make_observations(batch_size=4)
+        fixed = DiffusionActorQ(
+            observations,
+            {"policy": ["policy"], "critic": ["critic"]},
+            2,
+            actor_hidden_dims=(16, 16),
+            critic_hidden_dims=(16, 16),
+            diffusion_steps=4,
+            sde_formulation="dmerl_langevin",
+            use_beta_diffusion=True,
+            beta_diffusion_schedule="cosine",
+            final_action_transform="raw_clip",
+            num_time_frequencies=4,
+            num_critic_bins=11,
+            vmin=-5.0,
+            vmax=5.0,
+        )
+        learned = DiffusionActorQ(
+            observations,
+            {"policy": ["policy"], "critic": ["critic"]},
+            2,
+            actor_hidden_dims=(16, 16),
+            critic_hidden_dims=(16, 16),
+            diffusion_steps=4,
+            sde_formulation="dmerl_langevin",
+            use_beta_diffusion=True,
+            beta_diffusion_schedule="cosine",
+            learn_beta_diffusion_schedule=True,
+            final_action_transform="raw_clip",
+            num_time_frequencies=4,
+            num_critic_bins=11,
+            vmin=-5.0,
+            vmax=5.0,
+        )
+
+        torch.testing.assert_close(
+            learned.diffusion.beta_retention,
+            fixed.diffusion.beta_retention,
+        )
+        self.assertEqual(
+            float(learned.diffusion.beta_retention[-1].detach()),
+            0.0,
+        )
+        self.assertTrue(
+            isinstance(
+                learned.diffusion.raw_beta_forward_retention,
+                nn.Parameter,
+            )
+        )
+
+        latent = torch.full((4, 2), 0.25)
+        augmented = learned.build_augmented(observations, latent, 1)
+        distribution = learned.destination_distribution(
+            augmented,
+            torch.full_like(latent, -0.4),
+        )
+        loss = -distribution.log_prob(latent).mean()
+        loss.backward()
+        gradient = learned.diffusion.raw_beta_forward_retention.grad
+        self.assertIsNotNone(gradient)
+        assert gradient is not None
+        self.assertTrue(torch.isfinite(gradient).all())
+        self.assertGreater(int(torch.count_nonzero(gradient)), 0)
+
+    def test_learned_beta_schedule_rejects_gaussian_diffusion(self) -> None:
+        observations = make_observations(batch_size=2)
+        with self.assertRaisesRegex(
+            ValueError,
+            "requires `use_beta_diffusion: true`",
+        ):
+            DiffusionActorQ(
+                observations,
+                {"policy": ["policy"], "critic": ["critic"]},
+                2,
+                actor_hidden_dims=(16, 16),
+                critic_hidden_dims=(16, 16),
+                diffusion_steps=4,
+                learn_beta_diffusion_schedule=True,
+                num_time_frequencies=4,
+                num_critic_bins=11,
+                vmin=-5.0,
+                vmax=5.0,
+            )
+
     def test_bounded_beta_floor_can_represent_u_shaped_kernel(self) -> None:
         observations = make_observations(batch_size=4)
         policy = DiffusionActorQ(
@@ -1586,6 +1671,7 @@ class DiffusionModuleTest(unittest.TestCase):
         control = policy.diffusion.reverse_control
         self.assertIsInstance(control.network, nn.Sequential)
         self.assertFalse(any(isinstance(module, nn.LayerNorm) for module in control.network.modules()))
+
     def test_gaussian_policy_loads_checkpoint_before_beta_prior_buffers(self) -> None:
         observations = make_observations()
         policy = DiffusionActorQ(

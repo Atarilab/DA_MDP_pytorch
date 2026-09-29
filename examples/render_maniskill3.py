@@ -18,6 +18,7 @@ if str(REPO_ROOT) not in sys.path:
 from examples.benchmark_utils import seed_everything  # ruff: ignore[module-import-not-at-top-of-file]
 from examples.evaluate import apply_episode_length_override  # ruff: ignore[module-import-not-at-top-of-file]
 from examples.training_utils import build_env, load_train_cfg  # ruff: ignore[module-import-not-at-top-of-file]
+from examples.maniskill_policy_sampling import resolve_sampling, sample_action  # noqa: E402 -- repository path is configured above.
 from rsl_rl.runners import OnPolicyRunner  # ruff: ignore[module-import-not-at-top-of-file]
 
 
@@ -68,7 +69,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--eval-sampling",
         "--diffusion-sampler",
         dest="eval_sampling",
-        choices=("sde", "ode", "gaussian_mean", "beta_mean"),
+        choices=("sde", "ode", "gaussian_mean", "beta_mean", "gaussian", "mean", "auto"),
         default="gaussian_mean",
     )
     parser.add_argument(
@@ -243,13 +244,14 @@ def render(args: argparse.Namespace) -> dict[str, Any]:
         capture_terminal_render=True,
     )
     seed_everything(int(args.policy_seed))
-    env, close_fn, backend = build_env("auto", train_cfg, args.device)
+    env, close_fn, backend = build_env("auto", train_cfg, args.device, checkpoint_evaluation=True)
     try:
         runner = OnPolicyRunner(env=env, train_cfg=train_cfg, log_dir=None, device=args.device)
         env = runner.env
         runner.load(str(args.checkpoint), load_optimizer=False, map_location=args.device)
         runner.eval_mode()
-        policy = runner.get_inference_policy(device=args.device)
+        policy = runner.alg.policy
+        sampling = resolve_sampling(policy, args.eval_sampling)
         enable_substep_renders = getattr(env, "set_capture_action_chunk_renders", None)
         if callable(enable_substep_renders):
             enable_substep_renders(True)
@@ -277,11 +279,7 @@ def render(args: argparse.Namespace) -> dict[str, Any]:
 
             for _ in range(maximum_policy_steps):
                 with torch.inference_mode():
-                    actions = policy(
-                        obs,
-                        diffusion_sampler=args.eval_sampling,
-                        use_prior_mean=args.use_prior_mean,
-                    )
+                    actions = sample_action(policy, obs, sampling, use_prior_mean=args.use_prior_mean)
                     obs, rewards, dones, extras = env.step(actions.to(env.device))
                 obs = obs.to(args.device)
                 step_frames, used_terminal_render = _frames_after_step(env, dones, extras)

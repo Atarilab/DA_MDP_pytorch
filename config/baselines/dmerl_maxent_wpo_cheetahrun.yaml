@@ -1,0 +1,91 @@
+runner:
+  class_name: OnPolicyRunner
+  num_steps_per_env: 128
+  max_iterations: 1000
+  seed: 1
+  init_at_random_ep_len: true
+  log_interval_percent: 2.0
+  obs_groups:
+    policy:
+    - policy
+    critic:
+    - policy
+  save_interval: 50
+  experiment_name: dmerl_maxent_wpo_cheetahrun
+  run_name: ''
+  logger: tensorboard
+  env:
+    kind: mujoco_playground
+    factory: examples.mujoco_playground_adapter:make_env
+    task_id: CheetahRun
+    impl: warp
+    num_envs: 1024
+  policy:
+    class_name: ActorQ
+    activation: elu
+    actor_obs_normalization: true
+    critic_obs_normalization: true
+    actor_hidden_dims:
+    - 256
+    - 256
+    - 256
+    critic_hidden_dims:
+    - 512
+    - 512
+    - 256
+    num_critic_bins: 201
+    vmin: -200.0
+    vmax: 200.0
+    init_noise_std: 1.0
+    noise_std_type: log
+    log_std_min: -5.0
+    log_std_max: 2.0
+    smooth_log_std_min: false
+    smooth_log_std_bounds: false
+    state_dependent_std: true
+    zero_init_mean: true
+    distribution_type: tanh
+    action_lower_bound: -1.0
+    action_upper_bound: 1.0
+    init_alpha_temp: 0.01
+    init_alpha_kl: 0.01
+  algorithm:
+    class_name: DMERLMaxEntWPO
+    learning_rate: 0.0006
+    num_learning_epochs: 8
+    num_mini_batches: 64
+    gamma: 0.99
+    lam: 0.95
+    max_grad_norm: 0.5
+    normalize_rewards: false
+    reward_norm_use_ema: true
+    reward_norm_ema_alpha: 0.01
+    reward_norm_gamma: null
+    reward_norm_eps: 1.0e-08
+    reward_norm_clip: null
+    auto_value_range_tuning: false
+    value_range_update_interval: 1
+    value_range_ema_alpha: 0.05
+    value_range_std_multiplier: 3.0
+    value_range_min_half_span: 200.0
+    target_entropy: -0.5
+    critic_loss_type: hl_gauss
+    use_tanh_entropy: true
+    tanh_entropy_num_samples: 1
+    interleave_actor_critic_updates: true
+    kl_bound: 0.05
+    kl_num_samples: 16
+    kl_estimator: analytic
+    num_wpo_action_samples: 8
+    action_clip_value: 0.999
+    reverse_kl: false
+    actor_kl_clip_mode: clipped
+    reduce_kl: true
+    use_pfau_kl_regularization: false
+    pfau_mean_kl_coefficient: 0.6931471805599453
+    pfau_std_kl_coefficient: 10000.0
+    disable_wpo_fisher_preconditioning: false
+    update_entropy_lagrangian: true
+    update_kl_lagrangian: true
+    rnd_cfg: null
+    symmetry_cfg: null

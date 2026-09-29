@@ -88,65 +88,24 @@ The ODE evolves each sampled initial latent deterministically. Different prior
 samples still produce different actions. `gaussian_mean`, `ode`, and `sde`
 are different samplers; use the explicit `ode` flag above for these demos.
 
-The released config files preserve each checkpoint's model and environment
-settings, including the legacy `dime_cosine` schedule name supported by the
-implementation. Logging uses TensorBoard and training limits cover the full
-run. The original PushT checkpoint was trained in 16 continuation stages;
-its saved config contained only the final 12,451,840-step segment. The public
-preset restores the full 200,278,016-step budget. These presets allow training
-from scratch; they do not promise bit-identical checkpoints across code
-revisions, hardware, or staged versus uninterrupted execution.
+The released config files preserve each checkpoint's architecture and environment
+settings, including the legacy `dime_cosine` schedule name. StackCube uses the
+older 88-dimensional observations; the current training presets use a balanced
+85-dimensional layout and a permutation-invariant encoder. The demo loader
+explicitly selects legacy checkpoint evaluation. Use these two demo YAML files
+for replay, and the [maintained configurations](configurations.md) for training.
 
-For a recommended StackCube training baseline, use the separate
-[validated γ = 0.9 preset](../config/benchmark/validated/maniskill3_stackcube_symmetric_da_mdp_reppo_local_current_q_g09.yaml).
-Its recorded 97.7% success over 256 episodes belongs to that preset and test
-protocol, not to the selected γ = 0.8 GIF checkpoint.
+The PushT demo checkpoint was trained in continuation stages totaling
+200,278,016 interactions; StackCube received 50,069,504. These are separate
+checkpoints from the later paper manipulation runs.
 
 Checkpoint checksums, policy seeds, and original continuation limits are in
 [`assets/demos.json`](assets/demos.json). No JAX-produced behavior videos are
 presented as results of this PyTorch implementation.
 
-## Validation
+## Compatibility
 
-The initial `v0.1.0` public export is based on source revision
-`0e07fefbeb5ceed656e740dfdb971b17f9c341b1`. Checks use Python 3.12.13,
-PyTorch 2.9.1, ManiSkill 3.0.1, and an NVIDIA RTX 4060 Laptop GPU:
-
-- Fresh `uv sync --locked --extra maniskill3` installation.
-- 476 tests passed; 3 skipped; 33 subtests passed.
-- CPU Turning Double Well sampling and one optimizer update.
-- GPU checkpoint replay of both selected modes for each robotics task.
-- One GPU training update with each demo config using 8 environments.
-- Ruff checks for imports, undefined names, and Python syntax errors.
-
-Existing training results are reported with their original seeds and budgets;
-this release validation replays the checkpoints rather than retraining the
-full 50M/200M experiments.
-
-
-### Main branch update — 2026-09-14
-
-The current training implementation is synchronized with source revision
-`6bd26d5469f24252ddacc4f4ea3040a1adf085ae`, with the public algorithm set
-restricted to the methods listed in the repository README. This update adds
-independently learned forward diffusion coefficients, additional G1 PPO/WPO
-presets, and StackCube observation, entropy, and epoch ablations. Historical
-Humanoid presets preserve their original architecture and entropy settings
-under `config/benchmark/historical/`.
-
-Validation for this update:
-
-- 474 tests and 33 subtests passed.
-- CPU Turning Double Well sampling and one optimizer update for DA:PPO,
-  DA:RePPO, and DA:WPO.
-- Both published checkpoints passed checksum verification, loaded into the
-  updated implementation, and completed one GPU environment step with finite
-  actions and rewards.
-- Shared and independently learned coefficient configurations produced exactly
-  matching model state, reverse/forward kernel parameters, and probability-flow
-  ODE outputs in the development and public implementations.
-- Ruff import, undefined-name, and syntax checks passed.
-
-The checkpoint files, demo configurations, GIFs, and original replay provenance
-remain those of `v0.1.0`; the update checks above do not replace the original
-full replay measurements.
+The checkpoint files, checksums, GIFs, seeds, and original replay settings remain
+those of `v0.1.0`. The tag preserves a compatible source snapshot. Current release
+checks are documented in [validation.md](validation.md); they do not replace
+full training or turn selected successful trajectories into aggregate results.

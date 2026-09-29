@@ -1,4 +1,4 @@
-# Checkpoint-matched model settings. See docs/demos.md for provenance.
+# Evaluation-only settings for the released 88D checkpoint. See docs/demos.md for provenance.
 runner:
   class_name: OnPolicyRunner
   num_steps_per_env: 128
@@ -24,6 +24,7 @@ runner:
     max_episode_length: 50
     bootstrap_on_success: true
     sample_stacking_order: false
+    stack_observation_mode: legacy
     obs_mode: state
     reward_mode: normalized_dense
     control_mode: pd_joint_delta_pos

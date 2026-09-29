@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Evaluate symmetric ManiSkill policies using the TruDi Appendix-D protocol."""
+"""Report strict-success StackCube diversity; preserve PushT and legacy raw fields."""
 
 from __future__ import annotations
 
@@ -19,7 +19,9 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from examples.benchmark_utils import seed_everything  # ruff: ignore[module-import-not-at-top-of-file]
+from examples.evaluate import apply_episode_length_override  # ruff: ignore[module-import-not-at-top-of-file]
 from examples.training_utils import build_env, load_train_cfg  # ruff: ignore[module-import-not-at-top-of-file]
+from examples.maniskill_policy_sampling import resolve_sampling, sample_action  # noqa: E402 -- repository path is configured above.
 from rsl_rl.env import resolve_action_chunk_size  # ruff: ignore[module-import-not-at-top-of-file]
 from rsl_rl.runners import OnPolicyRunner  # ruff: ignore[module-import-not-at-top-of-file]
 
@@ -27,10 +29,12 @@ TASK_SPECS = {
     "PushTSymmetricTest-v1": {
         "kind": "pusht",
         "raw_reward_scale": 3.0,
+        "evaluation_horizon": 200,
     },
     "StackCubeSymmetricTest-v1": {
         "kind": "stackcube",
         "raw_reward_scale": 8.0,
+        "evaluation_horizon": 100,
     },
 }
 
@@ -50,6 +54,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--environment-seed", type=int, default=10_000)
     parser.add_argument("--policy-seed", type=int, default=20_000)
     parser.add_argument("--num-rollouts", type=int, default=200)
+    parser.add_argument("--sampling", choices=("auto", "ode", "sde", "gaussian_mean", "beta_mean", "gaussian", "mean"), default="auto")
+    parser.add_argument("--horizon", type=int, default=None,
+                        help="Physical evaluation steps; defaults to StackCube 100 / PushT 200. Use 50 to reproduce the old StackCube horizon.")
     parser.add_argument(
         "--stacking-goal-observation",
         choices=("neutral", "a_on_b", "b_on_a"),
@@ -213,7 +220,37 @@ def _symmetrize_stack_nearest_ties(
     ties = torch.abs(distance_a - distance_b) <= 2.0e-5
     nearest = torch.where((distance_a <= distance_b)[:, None], tcp_to_a, tcp_to_b)
     if feature_slices is None:
-        feature_slices = _locate_flat_feature_slices(observations, nearest)
+        if callable(getattr(task_env, "_get_obs_state_dict", None)):
+            # The nearest vector also equals one of the two explicit cube
+            # vectors. Locate its named schema entry, not a numeric duplicate.
+            pieces: list[torch.Tensor] = []
+            found: list[slice] = []
+            offset = 0
+
+            def visit(tree: Mapping[str, Any]) -> None:
+                nonlocal offset
+                for key, value in tree.items():
+                    if isinstance(value, Mapping):
+                        visit(value)
+                        continue
+                    tensor = torch.as_tensor(value, device=tcp.device).reshape(tcp.shape[0], -1)
+                    width = tensor.shape[-1]
+                    if key == "tcp_to_nearest_cube_pos":
+                        found.append(slice(offset, offset + width))
+                    pieces.append(tensor)
+                    offset += width
+
+            visit(task_env._get_obs_state_dict(task_env.evaluate()))
+            if len(found) != 1:
+                raise RuntimeError("Expected one named nearest-cube feature in the legacy observation schema.")
+            flat = torch.cat(pieces, dim=-1)
+            feature_slices = {}
+            for key in ("policy", "critic"):
+                if key in observations:
+                    torch.testing.assert_close(observations[key], flat, rtol=0., atol=2e-5)
+                    feature_slices[key] = found[0]
+        else:
+            feature_slices = _locate_flat_feature_slices(observations, nearest)
     symmetric_value = (tcp_to_a + tcp_to_b) / 2
     adapted = observations.clone(False)
     for key, feature_slice in feature_slices.items():
@@ -265,11 +302,65 @@ def _mode_summary(
     }
 
 
+def _stack_height_modes(height_difference: torch.Tensor, threshold: float) -> tuple[torch.Tensor, torch.Tensor]:
+    """Relative cube-center height only; deliberately not a task-success test."""
+    if not math.isfinite(threshold) or threshold <= 0:
+        raise ValueError("Height threshold must be finite and positive.")
+    return height_difference > threshold, height_difference < -threshold
+
+
+def _stackcube_behavior_metrics(
+    height_difference: torch.Tensor,
+    final_blue_success: torch.Tensor,
+    final_red_success: torch.Tensor,
+    success_once: torch.Tensor,
+    first_blue_success: torch.Tensor,
+    first_red_success: torch.Tensor,
+) -> dict[str, Any]:
+    """Keep incompatible classifiers/denominators visible; never replace old metrics."""
+    definitions = {
+        "trudi_assumed_height_1cm": (
+            *_stack_height_modes(height_difference, .01),
+            "Final relative height >1 cm; includes failed trajectories. Author-informed assumption, not verified evaluation code.",
+        ),
+        "legacy_paper_height_4cm": (
+            *_stack_height_modes(height_difference, .04),
+            "Final relative height >4 cm, as stated in the paper; includes failed trajectories.",
+        ),
+        "legacy_strict_final_success": (
+            final_blue_success, final_red_success,
+            "Original task-success predicate at the final step: alignment, release and stability required.",
+        ),
+        "legacy_first_success": (
+            first_blue_success, first_red_success,
+            "Mode at the first strict task success; later loss of success does not change this label.",
+        ),
+    }
+    metrics = {}
+    for name, (blue, red, definition) in definitions.items():
+        stats = _mode_summary(blue, red, success_once, first_blue_success, first_red_success,
+                              ("blue_above_red", "red_above_blue"))
+        metrics[name] = {
+            **stats,
+            "classifier": definition,
+            "mode_score_all_N_bits": stats["trudi_behavior_entropy"],
+            "conditional_mode_entropy_bits": stats["classified_only_entropy"] if stats["classified_count"] else None,
+            "all_N_definition": "-sum over two modes of (N_m/N) log2(N_m/N); unclassified cases remain in N. Partial-category score can exceed one bit.",
+            "conditional_definition": "Normalize over classified trajectories for THIS classifier; undefined if none. Height classifiers include failed attempts, strict classifiers do not.",
+            "unclassified_rule": "Neither mode predicate holds; no arbitrary assignment or clipping of entropy.",
+        }
+    return metrics
+
+
 def evaluate(args: argparse.Namespace) -> dict[str, Any]:
     if args.num_rollouts < 1:
         raise ValueError("--num-rollouts must be positive.")
     task_spec = TASK_SPECS[args.task_id]
     task_kind = str(task_spec["kind"])
+    requested_horizon = getattr(args, "horizon", None)
+    evaluation_horizon = int(task_spec["evaluation_horizon"] if requested_horizon is None else requested_horizon)
+    if evaluation_horizon < 1:
+        raise ValueError("--horizon must be positive.")
 
     # Construct the actor with the training observation shape before swapping
     # to the deterministic paper test environment.
@@ -277,7 +368,7 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
     train_cfg["seed"] = int(args.environment_seed)
     train_cfg.setdefault("env", {})["num_envs"] = 1
     seed_everything(int(args.policy_seed))
-    loader_env, loader_close, _ = build_env("auto", train_cfg, args.device)
+    loader_env, loader_close, _ = build_env("auto", train_cfg, args.device, checkpoint_evaluation=True)
     try:
         loader_observations = loader_env.get_observations()
         expected_dimensions = {
@@ -291,11 +382,14 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
         )
         runner.load(str(args.checkpoint), load_optimizer=False, map_location=args.device)
         runner.eval_mode()
-        policy = runner.get_inference_policy(device=args.device)
+        policy = runner.alg.policy
+        sampling = resolve_sampling(policy, getattr(args, "sampling", "auto"))
     finally:
         loader_close()
 
     eval_cfg = copy.deepcopy(train_cfg)
+    # Only the evaluation environment changes; keep the trained policy's gamma.
+    apply_episode_length_override(eval_cfg["env"], evaluation_horizon)
     eval_cfg["seed"] = int(args.environment_seed)
     eval_cfg["env"].update(
         task_id=args.task_id,
@@ -305,7 +399,7 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
         record_metrics=False,
         auto_reset=False,
     )
-    eval_env, eval_close, backend = build_env("auto", eval_cfg, args.device)
+    eval_env, eval_close, backend = build_env("auto", eval_cfg, args.device, checkpoint_evaluation=True)
     deferred_resets = False
     try:
         with torch.inference_mode():
@@ -337,6 +431,7 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
             )
         device = torch.device(eval_env.device)
         episode_returns = torch.zeros(args.num_rollouts, device=device)
+        first_success_returns = torch.zeros_like(episode_returns)
         success_once = torch.zeros(args.num_rollouts, dtype=torch.bool, device=device)
         successful_mode_zero = torch.zeros_like(success_once)
         successful_mode_one = torch.zeros_like(success_once)
@@ -371,7 +466,7 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
         policy_decisions = 0
         while physical_step < horizon:
             with torch.inference_mode():
-                actions = policy(observations, diffusion_sampler="ode")
+                actions = sample_action(policy, observations, sampling)
             action_chunks = _reshape_action_chunks(
                 actions.to(device),
                 num_rollouts=int(args.num_rollouts),
@@ -408,6 +503,7 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
                 )
                 newly_successful = successful & ~success_once
                 first_success_step[newly_successful] = physical_step
+                first_success_returns[newly_successful] = episode_returns[newly_successful]
                 if task_kind == "pusht":
                     assert total_rotation is not None
                     successful_mode_zero |= newly_successful & (total_rotation > 0)
@@ -473,10 +569,24 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
             successful_mode_one,
             mode_labels,
         )
+        if task_kind == "stackcube":
+            behavior_metrics = _stackcube_behavior_metrics(
+                mode_statistic,
+                torch.as_tensor(final_info["success_B_on_A"], device=device, dtype=torch.bool),
+                torch.as_tensor(final_info["success_A_on_B"], device=device, dtype=torch.bool),
+                success_once, successful_mode_zero, successful_mode_one,
+            )
+        else:
+            behavior_metrics = {"trudi_assumed_rotation_sign": {
+                **mode_summary,
+                "classifier": "Sign of cumulative unwrapped rotation at final step; failed trajectories included.",
+                "mode_score_all_N_bits": mode_summary["trudi_behavior_entropy"],
+                "conditional_mode_entropy_bits": mode_summary["classified_only_entropy"] if mode_summary["classified_count"] else None,
+            }}
         successful_steps = first_success_step[first_success_step >= 0]
         result = {
-            "schema_version": 1,
-            "protocol": "trudi_appendix_d",
+            "schema_version": 2,
+            "protocol": "symmetric_manipulation_v2",
             "backend": backend,
             "task_id": args.task_id,
             "config": str(args.config.resolve()),
@@ -487,7 +597,8 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
             "policy_decisions": policy_decisions,
             "environment_seed": int(args.environment_seed),
             "policy_seed": int(args.policy_seed),
-            "sampler": "probability_flow_ode",
+            "sampler": {"ode": "probability_flow_ode", "gaussian": "gaussian_stochastic",
+                        "mean": "gaussian_mean"}.get(sampling, sampling),
             "reward_mode": "dense",
             "raw_reward_scale": float(task_spec["raw_reward_scale"]),
             "ignore_success_terminations": True,
@@ -498,10 +609,16 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
             "stacking_goal_observation": (args.stacking_goal_observation if task_kind == "stackcube" else None),
             "raw_full_horizon_return": _summarize(episode_returns),
             "normalized_full_horizon_return": _summarize(episode_returns / float(task_spec["raw_reward_scale"])),
+            "legacy_successful_first_success_raw_return": (
+                _summarize(first_success_returns[success_once]) if bool(success_once.any()) else None
+            ),
+            "return_protocol": "All rollouts, including failures, full physical horizon; no reset or freezing after success. Reward units reported both ways.",
             "success_once_rate": float(success_once.float().mean().item()),
             "final_success_rate": float(final_success.float().mean().item()),
             "first_success_step": (None if successful_steps.numel() == 0 else _summarize(successful_steps)),
             "modes": mode_summary,
+            "modes_compatibility_note": "Legacy field preserved: StackCube uses paper height >4cm, PushT rotation sign. Use explicitly named behavior_metrics for new reporting.",
+            "behavior_metrics": behavior_metrics,
             "rollouts": [
                 {
                     "index": index,
@@ -509,6 +626,7 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
                     "success_once": bool(success_once[index].item()),
                     "final_success": bool(final_success[index].item()),
                     "first_success_step": int(first_success_step[index].item()),
+                    "first_success_raw_return": float(first_success_returns[index].item()) if bool(success_once[index]) else None,
                     "mode": (
                         mode_labels[0]
                         if bool(mode_zero[index].item())
@@ -537,6 +655,40 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
         eval_close()
 
 
+def _stackcube_successful_behavior_report(result: Mapping[str, Any]) -> dict[str, Any]:
+    """StackCube summaries use only successful modes, never height-only entropy or S."""
+    n = int(result["num_rollouts"])
+    if n < 1:
+        raise ValueError("A behavior report requires at least one rollout.")
+    definitions = [
+        (
+            "first_strict_success",
+            result["behavior_metrics"]["legacy_first_success"]["counts"],
+            result["success_once_rate"],
+        ),
+        (
+            "strict_final_success",
+            result["behavior_metrics"]["legacy_strict_final_success"]["counts"],
+            result["final_success_rate"],
+        ),
+    ]
+    report = {}
+    for name, counts, success_rate in definitions:
+        classified = sum(int(count) for count in counts.values())
+        successes = round(float(success_rate) * n)
+        if not 0 <= classified <= successes <= n:
+            raise ValueError("Successful mode counts exceed the strict task-success count.")
+        entropy = _behavior_entropy(list(counts.values()), classified) if classified else None
+        report[name] = {
+            "strict_task_success_rate": float(success_rate),
+            "successful_mode_counts": counts,
+            "successful_unclassified_count": successes - classified,
+            "conditional_successful_mode_entropy_bits": entropy,
+            "success_weighted_mode_entropy_bits": classified / n * entropy if entropy is not None else 0.0,
+        }
+    return report
+
+
 def main(argv: list[str] | None = None) -> None:
     result = evaluate(parse_args(argv))
     summary = {
@@ -550,10 +702,14 @@ def main(argv: list[str] | None = None) -> None:
             "success_once_rate",
             "final_success_rate",
             "first_success_step",
-            "modes",
             "observation_adaptation",
         )
     }
+    if TASK_SPECS[result["task_id"]]["kind"] == "stackcube":
+        summary["successful_behavior"] = _stackcube_successful_behavior_report(result)
+    else:
+        summary["modes"] = result["modes"]
+        summary["behavior_metrics"] = result["behavior_metrics"]
     print(json.dumps(summary, indent=2, sort_keys=True))
 
 

@@ -24,6 +24,7 @@ from torch import Tensor
 from torch.func import functional_call
 from typing import Any
 
+from rsl_rl.modules.stackcube_invariant import StackCubeInvariantEncoder, stackcube_swap_indices
 from rsl_rl.networks import MLP
 from rsl_rl.utils.hl_gauss import HLGaussLayer
 from rsl_rl.utils.performance import validate_tensor_values
@@ -279,7 +280,10 @@ class RunningMeanStd(nn.Module):
     explicit :meth:`update` call.
     """
 
-    def __init__(self, feature_dim: int, epsilon: float = 1.0e-8) -> None:
+    def __init__(
+        self, feature_dim: int, epsilon: float = 1.0e-8,
+        feature_permutation: Sequence[int] | None = None,
+    ) -> None:
         super().__init__()
         if feature_dim <= 0:
             raise ValueError(f"`feature_dim` must be positive, got {feature_dim}.")
@@ -290,6 +294,13 @@ class RunningMeanStd(nn.Module):
         self.register_buffer("mean", torch.zeros(feature_dim))
         self.register_buffer("m2", torch.zeros(feature_dim))
         self.register_buffer("count", torch.zeros((), dtype=torch.float64))
+        permutation = None if feature_permutation is None else torch.tensor(feature_permutation, dtype=torch.long)
+        if permutation is not None:
+            identity = torch.arange(feature_dim)
+            if (permutation.shape != (feature_dim,) or not torch.equal(permutation.sort().values, identity)
+                    or not torch.equal(permutation[permutation], identity)):
+                raise ValueError("feature_permutation must be an involutive permutation of all features.")
+        self.register_buffer("feature_permutation", permutation, persistent=False)
 
     @property
     def variance(self) -> Tensor:
@@ -314,6 +325,14 @@ class RunningMeanStd(nn.Module):
         batch_count = flat.shape[0]
         batch_mean = flat.mean(dim=0)
         batch_m2 = (flat - batch_mean).square().sum(dim=0)
+        if self.feature_permutation is not None:
+            # Pool A/B moments with equal weight while counting each environment
+            # observation once. Include between-slot variance, not just the
+            # average of the two within-slot variances.
+            other_mean = batch_mean.index_select(0, self.feature_permutation)
+            other_m2 = batch_m2.index_select(0, self.feature_permutation)
+            batch_m2 = (batch_m2 + other_m2) * 0.5 + (batch_mean - other_mean).square() * (batch_count * 0.25)
+            batch_mean = (batch_mean + other_mean) * 0.5
 
         old_count = self.count.to(device=self.mean.device, dtype=stats_dtype)
         added_count = torch.as_tensor(batch_count, device=self.mean.device, dtype=stats_dtype)
@@ -1107,6 +1126,7 @@ class DiffusionControlNetwork(nn.Module):
         if not hidden_dims:
             raise ValueError("`hidden_dims` must contain at least one layer.")
         self.time_embedding = FourierTimeEmbedding(diffusion_steps, num_time_frequencies)
+        self.state_encoder = nn.Identity()
         resolved_output_dim = action_dim if output_dim is None else int(output_dim)
         if resolved_output_dim <= 0:
             raise ValueError(f"`output_dim` must be positive, got {output_dim!r}.")
@@ -1132,6 +1152,7 @@ class DiffusionControlNetwork(nn.Module):
         raw_latent: Tensor | None = None,
     ) -> Tensor:
         del raw_latent
+        state = self.state_encoder(state)
         output = self.network(torch.cat((state, latent, self.time_embedding(step)), dim=-1))
         if self.output_clip is not None:
             output = output.clamp(-self.output_clip, self.output_clip)
@@ -1199,6 +1220,7 @@ class DMERLControlNetwork(nn.Module):
         if not hidden_dims or any(width <= 0 for width in hidden_dims):
             raise ValueError("`actor_hidden_dims` must contain only positive widths.")
         self.duplicate_raw_latent = bool(duplicate_raw_latent)
+        self.state_encoder = nn.Identity()
         self.time_embedding = DMERLTimeEmbedding(max_frequency=100.0)
         input_dim = (
             state_dim + action_dim + (action_dim if self.duplicate_raw_latent else 0) + self.time_embedding.output_dim
@@ -1242,7 +1264,7 @@ class DMERLControlNetwork(nn.Module):
         step: Tensor,
         raw_latent: Tensor | None = None,
     ) -> Tensor:
-        inputs = [state, latent]
+        inputs = [self.state_encoder(state), latent]
         if self.duplicate_raw_latent:
             if raw_latent is None:
                 raise ValueError("Executable-DMERL conditioning requires the raw latent.")
@@ -1298,6 +1320,7 @@ class DiffusionKernel(nn.Module):
         beta_prior_alpha: float = 2.0,
         beta_prior_beta: float = 2.0,
         beta_diffusion_schedule: str = "cosine",
+        learn_beta_diffusion_schedule: bool = False,
         beta_min_concentration: float = 1.0,
         beta_max_concentration: float = 1.0e4,
         beta_log_concentration_clip: float = 5.0,
@@ -1325,11 +1348,6 @@ class DiffusionKernel(nn.Module):
         learn_eta: bool = False,
         per_step_eta: bool = True,
         learn_destination: bool = False,
-        learn_prior: bool = False,
-        prior_state_dependent: bool = True,
-        prior_hidden_dims: Sequence[int] | None = None,
-        prior_log_std_min: float = -5.0,
-        prior_log_std_max: float = 2.0,
         reuse_terminal_diffusion_coefficient: bool = False,
         use_shared_transition_coefficient: bool = False,
         independent_forward_diffusion_coefficients: bool = False,
@@ -1393,12 +1411,13 @@ class DiffusionKernel(nn.Module):
         self.learn_eta = bool(learn_eta)
         self.per_step_eta = bool(per_step_eta)
         self.learn_vp_beta = bool(learn_vp_beta)
+        self.learn_beta_diffusion_schedule = bool(
+            learn_beta_diffusion_schedule
+        )
         self.learn_vp_dt = bool(learn_vp_dt)
         self.vp_auto_dt = bool(vp_auto_dt)
         self.vp_total_time = float(vp_total_time)
         self.learn_destination = bool(learn_destination)
-        self.learn_prior = bool(learn_prior)
-        self.prior_state_dependent = bool(prior_state_dependent)
         self.reuse_terminal_diffusion_coefficient = bool(reuse_terminal_diffusion_coefficient)
         if self.independent_forward_diffusion_coefficients:
             if self.sde_formulation != "dmerl_langevin" or self.use_beta_diffusion:
@@ -1501,13 +1520,15 @@ class DiffusionKernel(nn.Module):
             initial_entropy.detach().clone(),
             persistent=False,
         )
-        self.prior_network = None
 
         if self.use_beta_diffusion:
-            if self.learn_prior or self.learn_destination:
+            if self.learn_destination:
                 raise ValueError(
-                    "Bounded Beta diffusion currently requires a fixed prior and fixed forward kernel; "
-                    "set `learn_prior` and `learn_destination` to false."
+                    "Bounded Beta diffusion requires a fixed prior and no "
+                    "state-dependent destination network; set `learn_destination` "
+                    "to false. The scalar retention "
+                    "schedule can be learned separately with "
+                    "`learn_beta_diffusion_schedule`."
                 )
             if self.learn_dt or self.learn_friction or self.learn_eta or self.learn_vp_dt:
                 raise ValueError(
@@ -1519,12 +1540,36 @@ class DiffusionKernel(nn.Module):
                     "Bounded Beta diffusion has one independent coefficient per edge; set "
                     "`reuse_terminal_diffusion_coefficient` and `use_shared_transition_coefficient` to false."
                 )
-            self.register_buffer(
-                "beta_forward_retention",
-                _beta_forward_retention_schedule(
-                    self.beta_diffusion_schedule,
-                    diffusion_steps=diffusion_steps,
-                ),
+            initial_beta_forward_retention = _beta_forward_retention_schedule(
+                self.beta_diffusion_schedule,
+                diffusion_steps=diffusion_steps,
+            )
+            if self.learn_beta_diffusion_schedule:
+                # The last noising edge remains exactly equal to the prior
+                # (rho_K = 0). The other edge retentions are independently
+                # learned in (epsilon, 1-epsilon), so their cumulative product
+                # is automatically a monotone data-to-prior schedule.
+                self.beta_retention_epsilon = 1.0e-6
+                nonterminal = initial_beta_forward_retention[:-1]
+                unit_interval = (
+                    (nonterminal - self.beta_retention_epsilon)
+                    / (1.0 - 2.0 * self.beta_retention_epsilon)
+                ).clamp(
+                    torch.finfo(nonterminal.dtype).eps,
+                    1.0 - torch.finfo(nonterminal.dtype).eps,
+                )
+                self.raw_beta_forward_retention = nn.Parameter(
+                    torch.logit(unit_interval)
+                )
+            else:
+                self.register_buffer(
+                    "beta_forward_retention",
+                    initial_beta_forward_retention,
+                )
+        elif self.learn_beta_diffusion_schedule:
+            raise ValueError(
+                "`learn_beta_diffusion_schedule` requires "
+                "`use_beta_diffusion: true`."
             )
         elif self.sde_formulation == "paper_vp":
             if self.dt_schedule != "explicit":
@@ -2264,6 +2309,20 @@ class DiffusionKernel(nn.Module):
 
 
     @property
+    def beta_retention(self) -> Tensor:
+        """Current bounded-Beta edge retentions in forward/noising order."""
+        if not self.use_beta_diffusion:
+            raise RuntimeError(
+                "`beta_retention` is available only for bounded Beta diffusion."
+            )
+        if not self.learn_beta_diffusion_schedule:
+            return self.beta_forward_retention
+        nonterminal = self.beta_retention_epsilon + (
+            1.0 - 2.0 * self.beta_retention_epsilon
+        ) * torch.sigmoid(self.raw_beta_forward_retention)
+        return torch.cat((nonterminal, nonterminal.new_zeros((1, 1))), dim=0)
+
+    @property
     def prior_entropy(self) -> Tensor:
         """Reference entropy used to initialize fixed entropy targets."""
         if self.use_beta_diffusion:
@@ -2371,7 +2430,7 @@ class DiffusionKernel(nn.Module):
                 f"Bounded Beta diffusion steps must lie in [0, {self.diffusion_steps - 1}]."
             )
         forward_indices = self.diffusion_steps - 1 - indices
-        retention = self.beta_forward_retention.to(
+        retention = self.beta_retention.to(
             device=conditioning_latent.device,
             dtype=conditioning_latent.dtype,
         )[forward_indices]
@@ -2824,14 +2883,21 @@ class DiffusionKernel(nn.Module):
     def coefficient_metrics(self) -> dict[str, Tensor]:
         """Detached scalar diagnostics suitable for runner logging."""
         if self.use_beta_diffusion:
-            retention = self.beta_forward_retention.detach()
-            return {
+            retention = self.beta_retention.detach()
+            metrics = {
                 "Diffusion/beta_retention_min": retention.min(),
                 "Diffusion/beta_retention_mean": retention.mean(),
                 "Diffusion/beta_retention_max": retention.max(),
                 "Diffusion/beta_prior_alpha": self.beta_prior_alpha.detach().mean(),
                 "Diffusion/beta_prior_beta": self.beta_prior_beta.detach().mean(),
             }
+            metrics.update(
+                {
+                    f"Diffusion/beta_retention_forward_edge_{index}": value
+                    for index, value in enumerate(retention.flatten())
+                }
+            )
+            return metrics
         if self.sde_formulation == "paper_vp":
             beta = self.beta.detach()
             delta_t = self.vp_dt.detach()
@@ -2883,6 +2949,7 @@ class _DiffusionCriticBackbone(nn.Module):
             raise ValueError("`critic_hidden_dims` must contain at least one layer.")
         self.time_embedding = FourierTimeEmbedding(diffusion_steps, num_time_frequencies)
         self.feature_dim = int(hidden_dims[-1])
+        self.state_encoder = nn.Identity()
         self.network = MLP(
             state_dim + latent_input_dim + self.time_embedding.output_dim,
             self.feature_dim,
@@ -2891,6 +2958,7 @@ class _DiffusionCriticBackbone(nn.Module):
         )
 
     def forward(self, state: Tensor, latents: Sequence[Tensor], step: Tensor) -> Tensor:
+        state = self.state_encoder(state)
         return self.network(torch.cat((state, *latents, self.time_embedding(step)), dim=-1))
 
 
@@ -2938,6 +3006,7 @@ class _DMERLCriticBackbone(nn.Module):
             )
         self.hidden_width = hidden_dims[0]
         self.feature_dim = hidden_dims[-1]
+        self.state_encoder = nn.Identity()
         self.time_embedding = DMERLTimeEmbedding(max_frequency=50.0)
         self.network = _DMERLTwoLinearStack(
             state_dim + latent_input_dim + self.time_embedding.output_dim,
@@ -2946,6 +3015,7 @@ class _DMERLCriticBackbone(nn.Module):
         )
 
     def forward(self, state: Tensor, latents: Sequence[Tensor], step: Tensor) -> Tensor:
+        state = self.state_encoder(state)
         return self.network(torch.cat((state, *latents, self.time_embedding(step)), dim=-1))
 
 
@@ -3297,6 +3367,7 @@ class DiffusionPolicy(nn.Module):
         actor_latent_normalization: bool | None = None,
         critic_latent_normalization: bool | None = None,
         normalization_epsilon: float = 1.0e-8,
+        stackcube_permutation_invariant: bool = False,
         actor_hidden_dims: Sequence[int] = (256, 256, 256),
         critic_hidden_dims: Sequence[int] = (256, 256),
         activation: str = "elu",
@@ -3309,6 +3380,7 @@ class DiffusionPolicy(nn.Module):
         beta_prior_alpha: float = 2.0,
         beta_prior_beta: float = 2.0,
         beta_diffusion_schedule: str = "cosine",
+        learn_beta_diffusion_schedule: bool = False,
         beta_min_concentration: float = 1.0,
         beta_max_concentration: float = 1.0e4,
         beta_log_concentration_clip: float = 5.0,
@@ -3338,17 +3410,12 @@ class DiffusionPolicy(nn.Module):
         per_step_eta: bool = True,
         learn_destination: bool = False,
         learn_backward: bool | None = None,
-        learn_prior: bool = False,
-        prior_state_dependent: bool = True,
-        prior_hidden_dims: Sequence[int] | None = None,
-        prior_log_std_min: float = -5.0,
-        prior_log_std_max: float = 2.0,
         reuse_terminal_diffusion_coefficient: bool = False,
         use_shared_transition_coefficient: bool = False,
         independent_forward_diffusion_coefficients: bool = False,
         num_time_frequencies: int = 16,
         control_output_clip: float | None = 1.0e4,
-        final_action_clip: float = 1.0,
+        final_action_clip: float | None = None,
         final_action_transform: str = "tanh_clip",
         final_action_erf_scale: float = math.sqrt(math.pi) / 2.0,
         final_action_smooth_box_bound: float = 1.2,
@@ -3403,7 +3470,10 @@ class DiffusionPolicy(nn.Module):
                 "The policy action dimension must be divisible by `action_chunk_size`: "
                 f"{num_actions} % {action_chunk_size} != 0."
             )
-        final_action_clip = float(final_action_clip)
+        # An algorithm may supply its own default after policy construction.
+        # Remember explicit values so archived configurations remain reproducible.
+        self._final_action_clip_was_explicit = final_action_clip is not None
+        final_action_clip = 1.0 if final_action_clip is None else float(final_action_clip)
         if not math.isfinite(final_action_clip) or final_action_clip <= 0.0 or final_action_clip > 1.0:
             raise ValueError(f"`final_action_clip` must be finite and in (0, 1], got {final_action_clip!r}.")
         final_action_aliases = {
@@ -3589,11 +3659,18 @@ class DiffusionPolicy(nn.Module):
         critic_state_dim = self._group_dimension(obs, critic_groups)
         self.actor_state_dim = actor_state_dim
         self.critic_state_dim = critic_state_dim
+        if not isinstance(stackcube_permutation_invariant, bool):
+            raise ValueError("stackcube_permutation_invariant must be a boolean.")
+        self.stackcube_permutation_invariant = stackcube_permutation_invariant
+        if stackcube_permutation_invariant and (actor_state_dim != 85 or critic_state_dim != 85):
+            raise ValueError("stackcube_permutation_invariant requires balanced 85D actor and critic observations.")
+        state_permutation = stackcube_swap_indices() if stackcube_permutation_invariant else None
 
         self.normalization_epsilon = float(normalization_epsilon)
         self.actor_state_normalizer = RunningMeanStd(
             actor_state_dim,
             epsilon=self.normalization_epsilon,
+            feature_permutation=state_permutation,
         )
         self.actor_latent_normalizer = RunningMeanStd(
             num_actions,
@@ -3602,6 +3679,7 @@ class DiffusionPolicy(nn.Module):
         self.critic_state_normalizer = RunningMeanStd(
             critic_state_dim,
             epsilon=self.normalization_epsilon,
+            feature_permutation=state_permutation,
         )
         self.critic_latent_normalizer = RunningMeanStd(
             num_actions,
@@ -3625,6 +3703,7 @@ class DiffusionPolicy(nn.Module):
             beta_prior_alpha=beta_prior_alpha,
             beta_prior_beta=beta_prior_beta,
             beta_diffusion_schedule=beta_diffusion_schedule,
+            learn_beta_diffusion_schedule=learn_beta_diffusion_schedule,
             beta_min_concentration=beta_min_concentration,
             beta_max_concentration=beta_max_concentration,
             beta_log_concentration_clip=beta_log_concentration_clip,
@@ -3652,11 +3731,6 @@ class DiffusionPolicy(nn.Module):
             learn_eta=learn_eta,
             per_step_eta=per_step_eta,
             learn_destination=learn_destination,
-            learn_prior=learn_prior,
-            prior_state_dependent=prior_state_dependent,
-            prior_hidden_dims=prior_hidden_dims,
-            prior_log_std_min=prior_log_std_min,
-            prior_log_std_max=prior_log_std_max,
             reuse_terminal_diffusion_coefficient=reuse_terminal_diffusion_coefficient,
             use_shared_transition_coefficient=use_shared_transition_coefficient,
             independent_forward_diffusion_coefficients=independent_forward_diffusion_coefficients,
@@ -3706,6 +3780,16 @@ class DiffusionPolicy(nn.Module):
             if critic_kind in {"q", "both"}
             else None
         )
+        if self.stackcube_permutation_invariant:
+            # Encoders live inside the modules evaluated during gradient updates
+            # (not in detached rollout observations), with correct optimizer
+            # ownership and functional_call parameter detachment.
+            self.diffusion.reverse_control.state_encoder = StackCubeInvariantEncoder()
+            if self.diffusion.destination_control is not None:
+                self.diffusion.destination_control.state_encoder = StackCubeInvariantEncoder()
+            for critic in (self.value_critic, self.q_critic):
+                if critic is not None:
+                    critic.backbone.state_encoder = StackCubeInvariantEncoder()
         self.distribution: DiagonalKernelDistribution | None = None
         self.last_chain: DiffusionChain | None = None
 

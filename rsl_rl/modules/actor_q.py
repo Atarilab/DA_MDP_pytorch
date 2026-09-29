@@ -52,6 +52,14 @@ class ActorQ(nn.Module):
         log_std_max: float | None = None,
         smooth_log_std_min: bool = False,
         smooth_log_std_bounds: bool = False,
+        reppo_architecture: bool = False,
+        num_actor_layers: int = 3,
+        num_critic_encoder_layers: int = 2,
+        num_critic_head_layers: int = 2,
+        num_critic_predictor_layers: int = 2,
+        use_actor_norm: bool = True,
+        use_critic_norm: bool = True,
+        stackcube_permutation_invariant: bool = False,
         **kwargs: dict[str, Any],
     ) -> None:
         if kwargs:
@@ -59,6 +67,13 @@ class ActorQ(nn.Module):
                 "ActorCritic.__init__ got unexpected arguments, which will be ignored: " + str([key for key in kwargs])
             )
         super().__init__()
+        from rsl_rl.modules.reppo_backbone import RePPOCriticBackbone, reppo_fcnn
+        from rsl_rl.modules.stackcube_invariant import StackCubeInvariantEncoder, stackcube_swap_indices
+
+        if not isinstance(reppo_architecture, bool) or not isinstance(stackcube_permutation_invariant, bool):
+            raise ValueError("RePPO architecture and StackCube invariance flags must be boolean.")
+        self.reppo_architecture = reppo_architecture
+        self.stackcube_permutation_invariant = stackcube_permutation_invariant
 
         # Get the observation dimensions
         self.obs_groups = obs_groups
@@ -71,8 +86,13 @@ class ActorQ(nn.Module):
             assert len(obs[obs_group].shape) == 2, "The ActorCritic module only supports 1D observations."
             num_critic_obs += obs[obs_group].shape[-1]
 
+        if stackcube_permutation_invariant and (num_actor_obs != 85 or num_critic_obs - num_actions != 85):
+            raise ValueError("Invariant Gaussian StackCube requires balanced 85D actor/critic observations.")
+        self.actor_state_encoder = StackCubeInvariantEncoder() if stackcube_permutation_invariant else nn.Identity()
+        self.critic_state_encoder = StackCubeInvariantEncoder() if stackcube_permutation_invariant else nn.Identity()
+
         # save activation
-        self.activation = activation
+        self.activation = "swish" if reppo_architecture else activation
         if self.activation == "selu":
             self.activation_fn = F.selu
         elif self.activation == "relu":
@@ -91,6 +111,10 @@ class ActorQ(nn.Module):
             self.actor = MLP(num_actor_obs, [2, num_actions], actor_hidden_dims, activation)
         else:
             self.actor = MLP(num_actor_obs, num_actions, actor_hidden_dims, activation)
+        if reppo_architecture:
+            self.actor = reppo_fcnn(num_actor_obs, (2 if self.state_dependent_std else 1) * num_actions,
+                                    actor_hidden_dims[0], num_actor_layers, use_norm=use_actor_norm,
+                                    output_shape=(2, num_actions) if self.state_dependent_std else None)
         if self.zero_init_mean:
             mean_output_layer = self.actor[-2] if self.state_dependent_std else self.actor[-1]
             if self.state_dependent_std:
@@ -104,7 +128,8 @@ class ActorQ(nn.Module):
         # Actor observation normalization
         self.actor_obs_normalization = actor_obs_normalization
         if actor_obs_normalization:
-            self.actor_obs_normalizer = EmpiricalNormalization(num_actor_obs)
+            self.actor_obs_normalizer = EmpiricalNormalization(
+                num_actor_obs, feature_permutation=stackcube_swap_indices() if stackcube_permutation_invariant else None)
         else:
             self.actor_obs_normalizer = torch.nn.Identity()
 
@@ -118,6 +143,10 @@ class ActorQ(nn.Module):
         self.vmin = vmin
         self.vmax = vmax
         self.critic = MLP(num_critic_obs, critic_hidden_dims[-1], critic_hidden_dims[:-1], activation)
+        if reppo_architecture:
+            self.critic = RePPOCriticBackbone(num_critic_obs, critic_hidden_dims[-1],
+                encoder_layers=num_critic_encoder_layers, head_layers=num_critic_head_layers,
+                predictor_layers=num_critic_predictor_layers, use_norm=use_critic_norm)
         self.critic_embedding_layer = HLGaussLayer(
             in_features=critic_hidden_dims[-1],
             min_value=vmin,
@@ -133,7 +162,8 @@ class ActorQ(nn.Module):
         # Critic observation normalization
         self.critic_obs_normalization = critic_obs_normalization
         if critic_obs_normalization:
-            self.critic_obs_normalizer = EmpiricalNormalization(num_critic_obs - num_actions)
+            self.critic_obs_normalizer = EmpiricalNormalization(
+                num_critic_obs - num_actions, feature_permutation=stackcube_swap_indices() if stackcube_permutation_invariant else None)
         else:
             self.critic_obs_normalizer = torch.nn.Identity()
 
@@ -218,7 +248,7 @@ class ActorQ(nn.Module):
         self.log_alpha_kl = nn.Parameter(torch.log(torch.tensor(init_alpha_kl)))
 
         # set magic 0 embedding
-        self.norm = nn.LayerNorm(critic_hidden_dims[-1])
+        self.norm = nn.Identity() if reppo_architecture else nn.LayerNorm(critic_hidden_dims[-1])
 
         # Disable args validation for speedup
         Normal.set_default_validate_args(False)
@@ -397,7 +427,7 @@ class ActorQ(nn.Module):
 
         actor_obs = self.get_actor_obs(obs)
         normalized_obs = self.actor_obs_normalizer(actor_obs)
-        actor_output = self.actor(normalized_obs)
+        actor_output = self.actor(self.actor_state_encoder(normalized_obs))
         tensors.extend(
             (
                 ("policy.actor_observation", actor_obs),
@@ -495,12 +525,14 @@ class ActorQ(nn.Module):
     def act(self, obs: TensorDict, *args, **kwargs: dict[str, Any]) -> torch.Tensor:
         obs = self.get_actor_obs(obs)
         obs = self.actor_obs_normalizer(obs)
+        obs = self.actor_state_encoder(obs)
         self._update_distribution(obs)
         return self.distribution.sample()
 
     def act_inference(self, obs: TensorDict) -> torch.Tensor:
         obs = self.get_actor_obs(obs)
         obs = self.actor_obs_normalizer(obs)
+        obs = self.actor_state_encoder(obs)
         if self.state_dependent_std:
             mean = self.actor(obs)[..., 0, :]
         else:
@@ -512,13 +544,27 @@ class ActorQ(nn.Module):
         return mean
 
     def evaluate(self, obs: TensorDict, act: Tensor, *args, return_logits: bool = False) -> torch.Tensor:
-        obs = self.get_critic_obs(obs)
-        obs = self.critic_obs_normalizer(obs)
-        inp = torch.cat([obs, act], dim=-1)
-        embeddings = self.critic(inp)
+        embeddings = self.critic_features(obs, act)
+        if self.reppo_architecture:
+            return self.critic_embedding_layer(self.critic.q_head(embeddings), return_logits=return_logits)
         embeddings = self.activation_fn(embeddings)
         embeddings = self.norm(embeddings)
         return self.critic_embedding_layer(self.activation_fn(embeddings), return_logits=return_logits)
+
+    def critic_features(self, obs: TensorDict, act: Tensor) -> torch.Tensor:
+        obs = self.get_critic_obs(obs)
+        obs = self.critic_obs_normalizer(obs)
+        obs = self.critic_state_encoder(obs)
+        inp = torch.cat([obs, act], dim=-1)
+        return self.critic(inp)
+
+    def evaluate_full(self, obs: TensorDict, act: Tensor):
+        if not self.reppo_architecture:
+            raise ValueError("Auxiliary RePPO predictions require reppo_architecture=true.")
+        features = self.critic_features(obs, act)
+        value, logits = self.critic_embedding_layer(self.critic.q_head(features), return_logits=True)
+        predicted_features, predicted_reward = self.critic.predict(features)
+        return value, logits, predicted_features, predicted_reward, features
 
     def get_actor_obs(self, obs: TensorDict) -> torch.Tensor:
         obs_list = [obs[obs_group] for obs_group in self.obs_groups["policy"]]

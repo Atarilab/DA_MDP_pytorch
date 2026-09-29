@@ -386,8 +386,9 @@ class _DiffusionTrustRegion:
         self.forward_kernel_kl_bound_action_chunk_multiplier = multiplier
         self.update_forward_kernel_kl_lagrangian = bool(update_forward_kernel_kl_lagrangian)
         self.forward_kernel_kl_enabled = enabled
-        if enabled and constraint_type == "kl":
-            self.storage.enable_forward_kernel_parameter_storage()
+        # The rollout anchor is also required for diagnostics when the trust
+        # region is disabled or uses a sampled path-change constraint.
+        self.storage.enable_forward_kernel_parameter_storage()
 
     def _forward_kernel_path_augmented(
         self,
@@ -536,6 +537,24 @@ class _DiffusionTrustRegion:
     ) -> _ForwardKernelKLTerms:
         all_allowed = torch.ones_like(_as_column(evaluation.p_log_prob), dtype=torch.bool)
         zero = reference.new_zeros(())
+        # Always measure analytic conditional KL against the stored rollout
+        # kernels. Measurement alone must not build an autograd graph, sample
+        # paths, alter the primary-loss gates, or enable either dual update.
+        with torch.set_grad_enabled(
+            torch.is_grad_enabled()
+            and self.forward_kernel_kl_enabled
+            and self.forward_kernel_constraint_type == "kl"
+        ):
+            local_kl = _as_column(self.forward_kernel_local_kl(batch, augmented, evaluation))
+            kl_values = (
+                self.chain_importance_weight(batch, local_kl) * local_kl
+                if self.forward_kernel_kl_scope == "chain"
+                else self.row_importance_weight(batch, local_kl) * local_kl
+            )
+            analytic_kl_mean = (
+                _mean_with_mask(kl_values, mask) if mask is not None else kl_values.mean()
+            )
+            local_kl_mean = local_kl.mean()
         if not self.forward_kernel_kl_enabled:
             return _ForwardKernelKLTerms(
                 gate=all_allowed,
@@ -546,8 +565,10 @@ class _DiffusionTrustRegion:
                     "ForwardKernelTrustRegion/is_path_log_change": zero.new_tensor(
                         float(self.forward_kernel_constraint_type == "path_log_change")
                     ),
-                    "ForwardKernelKL/value": zero.detach(),
-                    "ForwardKernelKL/local": zero.detach(),
+                    "ForwardKernelKL/value": analytic_kl_mean.detach(),
+                    "ForwardKernelKL/local": local_kl_mean.detach(),
+                    "ForwardKernelKL/measured": zero.new_ones(()),
+                    "ForwardKernelTrustRegion/enabled": zero.detach(),
                     "ForwardKernelKL/clipped_fraction": zero.detach(),
                     "ForwardKernelKL/configured_bound": zero.new_tensor(self.configured_forward_kernel_kl_bound or 0.0),
                     "ForwardKernelKL/effective_bound": zero.new_tensor(self.forward_kernel_kl_bound or 0.0),
@@ -578,11 +599,7 @@ class _DiffusionTrustRegion:
         path_l2_value = zero
         path_mean_square_value = zero
         path_state_max = zero
-        local_kl_mean = zero
         if self.forward_kernel_constraint_type == "kl":
-            local_kl = _as_column(
-                self.forward_kernel_local_kl(batch, augmented, evaluation)
-            )
             constraint_per_state = (
                 local_kl * self.policy.diffusion_steps
                 if self.forward_kernel_kl_scope == "chain"
@@ -592,17 +609,7 @@ class _DiffusionTrustRegion:
                 batch,
                 constraint_per_state,
             )
-            dual_value = (
-                self.chain_importance_weight(batch, local_kl) * local_kl
-                if self.forward_kernel_kl_scope == "chain"
-                else self.row_importance_weight(batch, local_kl) * local_kl
-            )
-            dual_mean = (
-                _mean_with_mask(dual_value, mask)
-                if mask is not None
-                else dual_value.mean()
-            )
-            local_kl_mean = local_kl.mean()
+            dual_mean = analytic_kl_mean
         else:
             signed_path_change = self.forward_kernel_path_log_change(augmented)
             signed_per_state = signed_path_change.mean(dim=0)
@@ -718,8 +725,10 @@ class _DiffusionTrustRegion:
                 "ForwardKernelTrustRegion/is_path_log_change": dual_mean.new_tensor(
                     float(self.forward_kernel_constraint_type == "path_log_change")
                 ),
-                "ForwardKernelKL/value": reported_value.detach(),
+                "ForwardKernelKL/value": analytic_kl_mean.detach(),
                 "ForwardKernelKL/local": local_kl_mean.detach(),
+                "ForwardKernelKL/measured": zero.new_ones(()),
+                "ForwardKernelTrustRegion/enabled": zero.new_ones(()),
                 "ForwardKernelKL/clipped_fraction": clipped_fraction.detach(),
                 "ForwardKernelKL/configured_bound": dual_mean.new_tensor(self.configured_forward_kernel_kl_bound),
                 "ForwardKernelKL/effective_bound": dual_mean.new_tensor(self.forward_kernel_kl_bound),
@@ -1140,6 +1149,7 @@ class DAMDPPPO(_DiffusionTrustRegion, DiffusionAlgorithmBase):
 
         fresh_transition = None
         fresh_p_log_prob = None
+        fresh_log_ratio = None
         fresh_effective_log_ratio = None
         fresh_terminal_log_det = None
         needs_fresh_actor_transition = self.entropy_actor_loss_mode in {
@@ -1271,13 +1281,17 @@ class DAMDPPPO(_DiffusionTrustRegion, DiffusionAlgorithmBase):
             )
         primary = reverse_loss + destination_loss + entropy_loss
 
+        # Temperature tuning starts from latent path entropy, independently of
+        # the actor's terminal correction. The configured estimator below adds
+        # the action Jacobian once; using the effective ratio would count it
+        # twice and would also change the meaning of the disabled estimator.
         entropy_log_ratio = (
-            fresh_effective_log_ratio
+            fresh_log_ratio
             if self.update_entropy_lagrangian
             else (
-                fresh_effective_log_ratio
-                if fresh_effective_log_ratio is not None
-                else stored_effective_log_ratio
+                fresh_log_ratio
+                if fresh_log_ratio is not None
+                else stored_log_ratio
             )
         )
         assert entropy_log_ratio is not None
@@ -1670,6 +1684,7 @@ class DAMDPWPO(_DiffusionTrustRegion, DiffusionAlgorithmBase):
     """DA-MDP:WPO with current-policy score locations."""
 
     uses_q_critic = True
+    DEFAULT_FINAL_ACTION_CLIP: ClassVar[float] = 0.999
 
     def __init__(
         self,
@@ -1722,6 +1737,9 @@ class DAMDPWPO(_DiffusionTrustRegion, DiffusionAlgorithmBase):
             raise TypeError(
                 "DAMDPWPO requires a diffusion policy that supports Q-gradient drift configuration."
             )
+        if not getattr(policy, "_final_action_clip_was_explicit", True):
+            # Apply before the base constructor makes frozen rollout snapshots.
+            policy.final_action_clip = self.DEFAULT_FINAL_ACTION_CLIP
         (
             self.guidance_mode,
             use_q_gradient_drift,
@@ -1758,11 +1776,9 @@ class DAMDPWPO(_DiffusionTrustRegion, DiffusionAlgorithmBase):
         self.drift_output_clip = float(drift_output_clip)
         kwargs["use_policy_temperature"] = True
         super().__init__(*args, **kwargs)
-        if self.policy.diffusion.use_shared_transition_coefficient:
-            raise ValueError(
-                "DA-MDP:WPO requires endpoint-specific transition "
-                "coefficients; set `use_shared_transition_coefficient: false`."
-            )
+        # Paired q/p kernels may share their transition coefficient. WPO
+        # differentiates both scores through the policy's kernel API, which
+        # already implements shared-edge and shifted-endpoint indexing.
         if self.policy.diffusion.reuse_terminal_diffusion_coefficient:
             raise ValueError(
                 "DA-MDP:WPO requires an independent terminal coefficient; set "

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 import os
+import tempfile
 import time
 import torch
 import warnings
@@ -51,6 +52,7 @@ from rsl_rl.utils import resolve_obs_groups
 from rsl_rl.utils.logger import Logger
 from rsl_rl.utils.numerics import non_finite_tensor_description
 from rsl_rl.utils.performance import trusted_tensor_execution, validate_tensor_values
+from rsl_rl.utils.checkpoint_state import capture_rng_state, restore_rng_state
 
 Algorithm = (
     PPO
@@ -520,6 +522,10 @@ class OnPolicyRunner:
 
         # Create the algorithm
         self.alg = self._construct_algorithm(obs)
+        if isinstance(self.alg, DAMDPWPO):
+            # Also record the effective default for direct Python configurations
+            # that do not pass through examples.training_utils.load_train_cfg.
+            self.policy_cfg["final_action_clip"] = self.alg.policy.final_action_clip
         environment_action_transform = getattr(
             self.alg,
             "environment_action_transform",
@@ -550,6 +556,8 @@ class OnPolicyRunner:
         )
 
         self.current_learning_iteration = 0
+        self._training_runtime_ready = False
+        self._pending_training_runtime = None
 
     def learn(
         self,
@@ -564,9 +572,26 @@ class OnPolicyRunner:
         environment_step_offset: int = 0,
         total_environment_step_target: int | None = None,
     ) -> TrainingSummary:
-        # Randomize initial episode lengths (for exploration)
-        if self._should_init_at_random_ep_len(init_at_random_ep_len):
+        validate_training = getattr(self.env, "validate_training_configuration", None)
+        if callable(validate_training):
+            validate_training()
+        # Restore after construction/logging has consumed randomness, immediately
+        # before collection. Never randomize clocks of restored live episodes.
+        if getattr(self, "_pending_training_runtime", None) is not None:
+            state = self._pending_training_runtime
+            if state["version"] != 1:
+                raise ValueError("Unsupported training runtime checkpoint version.")
+            self.env.load_training_state_dict(state["env"])
+            self.logger.load_training_state_dict(state["logger"])
+            if state["algorithm"] is not None:
+                self.alg.load_training_state_dict(state["algorithm"])
+            restore_rng_state(state["rng"])
+            self._pending_training_runtime = None
+            self._training_runtime_ready = True
+            print("Restored simulator, episode metrics, algorithm cache and RNG state; no episode reset.")
+        elif not getattr(self, "_training_runtime_ready", False) and self._should_init_at_random_ep_len(init_at_random_ep_len):
             self._randomize_initial_episode_lengths()
+        self._training_runtime_ready = True
 
         # Start learning
         obs = self.env.get_observations().to(self.device)
@@ -674,6 +699,7 @@ class OnPolicyRunner:
                     rollout_diagnostics = self._validate_and_summarize_rollout(obs)
                     # Compute returns
                     self.alg.compute_returns(obs)
+                    rollout_diagnostics.update(self._summarize_q_targets())
 
             # Update policy
             self._synchronize_timing_device()
@@ -783,10 +809,13 @@ class OnPolicyRunner:
 
     def _validate_and_summarize_rollout(self, final_obs: TensorDict) -> dict[str, float]:
         storage = self.alg.storage
+        # Diffusion Q algorithms leave the value-critic buffer unused.
+        uses_q_critic = getattr(self.alg, "uses_q_critic", False)
+        critic_values = storage.q_values if uses_q_critic else storage.values
         finite_tensors = [
             ("rollout.actions", storage.actions, 1),
             ("rollout.rewards", storage.rewards, 1),
-            ("rollout.critic_values", storage.values, 1),
+            ("rollout.critic_values", critic_values, 1),
             *(
                 (name, tensor, 1)
                 for name, tensor in _tensor_tree_items(
@@ -848,13 +877,38 @@ class OnPolicyRunner:
             )
         }
         policy = self.alg.policy
-        if hasattr(policy, "vmin") and hasattr(policy, "vmax"):
+        critic = getattr(policy, "q_critic" if uses_q_critic else "value_critic", None)
+        if uses_q_critic:
+            diagnostics.update({
+                "critic_value_min": float(critic_values.min().item()),
+                "critic_value_max": float(critic_values.max().item()),
+                "critic_value_mean": float(critic_values.mean().item()),
+                "critic_value_std": float(critic_values.std(unbiased=False).item()),
+            })
+        # Scalar MSE heads have no bounded support, even when a legacy config
+        # retains vmin/vmax. Do not label those reference bounds as saturation.
+        bounded = getattr(critic, "output_type", None) != "scalar"
+        if bounded and hasattr(policy, "vmin") and hasattr(policy, "vmax"):
             vmin = float(policy.vmin)
             vmax = float(policy.vmax)
             margin = 0.05 * (vmax - vmin)
-            near_boundary = (storage.values <= vmin + margin) | (storage.values >= vmax - margin)
+            near_boundary = (critic_values <= vmin + margin) | (critic_values >= vmax - margin)
             diagnostics["critic_support_saturation_fraction"] = float(near_boundary.float().mean().item())
         return diagnostics
+
+    def _summarize_q_targets(self) -> dict[str, float]:
+        """Inspect unclamped Q targets after compute_returns, before updates."""
+        if not getattr(self.alg, "uses_q_critic", False):
+            return {}
+        targets = self.alg.storage.q_targets[: self.alg.storage.step]
+        if not torch.isfinite(targets).all():
+            raise FloatingPointError("Non-finite rollout Q targets detected.")
+        return {
+            "critic_target_min": float(targets.min().item()),
+            "critic_target_max": float(targets.max().item()),
+            "critic_target_mean": float(targets.mean().item()),
+            "critic_target_std": float(targets.std(unbiased=False).item()),
+        }
 
     def _validate_finite_training_state(self, loss_dict: dict[str, float]) -> None:
         non_finite_metrics = [key for key, value in loss_dict.items() if not math.isfinite(float(value))]
@@ -939,17 +993,44 @@ class OnPolicyRunner:
                 saved_dict["reward_normalizer_state_dict"] = reward_normalizer_state_dict
         if hasattr(self.alg, "policy_snapshot_state_dict"):
             saved_dict["policy_snapshot_state_dict"] = self.alg.policy_snapshot_state_dict()
+        # Retain pending runtime when saving model_initial.pt before learn().
+        runtime = getattr(self, "_pending_training_runtime", None)
+        if runtime is None and getattr(self, "_training_runtime_ready", False):
+            capture_env = getattr(self.env, "training_state_dict", None)
+            if callable(capture_env) and not self.is_distributed:
+                env_state = capture_env()
+                if env_state is not None:
+                    capture_alg = getattr(self.alg, "training_state_dict", None)
+                    runtime = {"version": 1, "env": env_state,
+                               "algorithm": capture_alg() if callable(capture_alg) else None,
+                               "logger": self.logger.training_state_dict(), "rng": capture_rng_state()}
+        if runtime is not None:
+            saved_dict["training_runtime_state"] = runtime
         # Save RND model if used
         if self.alg_cfg["rnd_cfg"]:
             saved_dict["rnd_state_dict"] = self.alg.rnd.state_dict()
             if self.alg.rnd_optimizer:
                 saved_dict["rnd_optimizer_state_dict"] = self.alg.rnd_optimizer.state_dict()
-        torch.save(saved_dict, path)
+        # A killed write must not destroy the previous valid checkpoint. Keep
+        # logging/checkpoint I/O from advancing the training RNG streams too.
+        rng = capture_rng_state()
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=os.path.dirname(os.path.abspath(path)), suffix=".pt.tmp", delete=False) as stream:
+                temporary = stream.name
+                torch.save(saved_dict, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+            temporary = None
+            self.logger.save_model(path, self.current_learning_iteration)
+        finally:
+            if temporary is not None:
+                os.unlink(temporary)
+            restore_rng_state(rng)
 
-        # Upload model to external logging services
-        self.logger.save_model(path, self.current_learning_iteration)
-
-    def load(self, path: str, load_optimizer: bool = True, map_location: str | None = None) -> dict:
+    def load(self, path: str, load_optimizer: bool = True, map_location: str | None = None,
+             *, restore_training_state: bool = False) -> dict:
         loaded_dict = torch.load(path, weights_only=False, map_location=map_location)
         # Load model
         resumed_training = self.alg.policy.load_state_dict(loaded_dict["model_state_dict"])
@@ -982,6 +1063,16 @@ class OnPolicyRunner:
         # Load current learning iteration
         if resumed_training:
             self.current_learning_iteration = loaded_dict["iter"]
+        if restore_training_state:
+            if not load_optimizer or not resumed_training:
+                raise ValueError("Runtime resume requires a fully restored model and optimizer.")
+            if self.is_distributed and loaded_dict.get("training_runtime_state") is not None:
+                raise ValueError("Simulator runtime resume currently requires a single-process trainer.")
+            self._pending_training_runtime = loaded_dict.get("training_runtime_state")
+            self._training_runtime_ready = False
+            if self._pending_training_runtime is None:
+                warnings.warn("Checkpoint has no restorable simulator/RNG state: this resume resets episodes once. "
+                              "Runtime preservation requires an environment with training-state support.", RuntimeWarning)
         return loaded_dict["infos"]
 
     def get_inference_policy(self, device: str | None = None) -> callable:

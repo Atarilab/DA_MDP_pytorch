@@ -15,10 +15,11 @@ environment action,
 a_t=f(x_{t,K}).
 ```
 
-Every Gaussian DA-MDP policy requires one of the smooth bounded transforms
-`tanh_clip`, `erf`, or `smooth_box`; raw terminal latents cannot be sent to the
-environment. Q critics receive `f(y_i)` as their denoise-action input. The
-optional target-potential correction is selected independently:
+The maintained Gaussian presets use `tanh_clip`; `erf` and `smooth_box` are
+alternative smooth bounded transforms. The `raw_clip` option is retained for
+bounded-kernel and action-barrier experiments. Q critics receive `f(y_i)` as
+their denoise-action input. The optional target-potential correction is
+selected independently:
 
 ```yaml
 algorithm:
@@ -239,7 +240,6 @@ The files in this directory describe:
 - [DA-MDP:PPO](ppo.md)
 - [DA:RePPO](reppo.md)
 - [DA-MDP:WPO](wpo.md), following arXiv:2512.02019
-- [Implementation audit and fixes](implementation_audit.md)
 
 ## Action chunking
 

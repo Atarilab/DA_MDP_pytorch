@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+# Optional simulator imports must follow the dependency checks.
+# ruff: file-ignore[module-import-not-at-top-of-file]
+
 import pathlib
 import torch
 from types import SimpleNamespace
 
-import gymnasium as gym
 import pytest
 import yaml
+
+gym = pytest.importorskip("gymnasium")
+pytest.importorskip("mani_skill")
 from mani_skill.envs.tasks.tabletop.push_t import WhiteTableSceneBuilder
 from mani_skill.utils.scene_builder.table import TableSceneBuilder
 
@@ -159,6 +164,7 @@ def _make_stack_env(*, use_state: bool = True) -> _ObservableSymmetricStackCube:
 
 def test_symmetric_stackcube_observes_both_modes_and_object_dynamics() -> None:
     env = _make_stack_env()
+    assert env.stack_observation_mode == "balanced"
 
     obs = env._get_obs_extra(
         {
@@ -181,6 +187,17 @@ def test_symmetric_stackcube_observes_both_modes_and_object_dynamics() -> None:
     torch.testing.assert_close(obs["cubeB_angular_velocity"], env.cubeB.angular_velocity)
     torch.testing.assert_close(obs["cubeA_grasped"], torch.tensor([[1.0]]))
     torch.testing.assert_close(obs["cubeB_grasped"], torch.tensor([[0.0]]))
+    assert "tcp_to_nearest_cube_pos" not in obs
+    assert {"tcp_to_cubeA_pos", "tcp_to_cubeB_pos"} <= obs.keys()
+
+
+def test_legacy_stack_constructor_requires_checkpoint_evaluation():
+    with pytest.raises(ValueError, match="old-checkpoint evaluation"):
+        _ObservableSymmetricStackCube(stack_observation_mode="legacy")
+    env = _ObservableSymmetricStackCube(
+        stack_observation_mode="legacy", legacy_checkpoint_evaluation=True
+    )
+    assert env.stack_observation_mode == "legacy"
 
 
 def test_symmetric_stackcube_features_transform_consistently_when_cubes_swap() -> None:
@@ -531,11 +548,11 @@ def test_symmetric_stackcube_supports_headless_training_backend() -> None:
     "config_path, task_id",
     [
         (
-            "config/benchmark/maniskill3_pusht_symmetric_da_mdp_reppo_prior_terminal_q_trudi_network_hlgauss.yaml",
-            "PushTSymmetricTrain-v1",
+            "config/maniskill/pusht/da_reppo.yaml",
+            "PushTTruDiTrain-v1",
         ),
         (
-            "config/benchmark/maniskill3_stackcube_symmetric_da_mdp_reppo_prior_terminal_q_trudi_network_hlgauss.yaml",
+            "config/maniskill/stackcube/da_reppo.yaml",
             "StackCubeSymmetricTrain-v1",
         ),
     ],
@@ -550,3 +567,28 @@ def test_symmetric_configs_use_conservative_learning_rate(
     assert config["algorithm"]["learning_rate"] == pytest.approx(3.0e-4)
     if task_id == "StackCubeSymmetricTrain-v1":
         assert config["env"]["sample_stacking_order"] is False
+
+
+def test_runtime_restore_accepts_buffers_created_during_inference_rollout() -> None:
+    from examples.training_utils import build_env, load_train_cfg
+
+    cfg = load_train_cfg(pathlib.Path('config/maniskill/stackcube/da_reppo.yaml'))
+    cfg['env'].update(num_envs=1, max_episode_length=2)
+    env, close, _ = build_env('auto', cfg, 'cpu')
+    try:
+        with torch.inference_mode():
+            for _ in range(3):
+                env.step(torch.zeros((1, env.num_actions)))
+        state = env.training_state_dict()
+        observations = env.get_observations().clone()
+        # Resume is invoked by learn() outside its inference rollout context.
+        assert not torch.is_inference_mode_enabled()
+        env.load_training_state_dict(state)
+        for key, value in observations.items():
+            torch.testing.assert_close(env.get_observations()[key], value, rtol=0, atol=0)
+        torch.testing.assert_close(env.episode_length_buf, state['elapsed_steps'])
+        with torch.inference_mode():
+            _, reward, _, _ = env.step(torch.zeros((1, env.num_actions)))
+        assert torch.isfinite(reward).all()
+    finally:
+        close()

@@ -1,0 +1,68 @@
+runner:
+  class_name: OnPolicyRunner
+  num_steps_per_env: 64
+  max_iterations: 1000
+  seed: 1
+  init_at_random_ep_len: true
+  log_interval_percent: 2.0
+  obs_groups:
+    policy:
+    - policy
+    critic:
+    - policy
+  save_interval: 50
+  experiment_name: ppo_pointmass
+  run_name: ''
+  logger: tensorboard
+  env:
+    kind: pointmass
+    num_envs: 8192
+    step_dt: 0.05
+    max_episode_length: 200
+    action_low: -1.0
+    action_high: 1.0
+    position_limit: 2.0
+    velocity_limit: 4.0
+    damping: 0.2
+    reward_pos_weight: 2.0
+    reward_vel_weight: 0.1
+    reward_action_weight: 0.01
+  policy:
+    class_name: ActorCritic
+    activation: elu
+    actor_obs_normalization: true
+    critic_obs_normalization: true
+    actor_hidden_dims:
+    - 256
+    - 256
+    - 256
+    critic_hidden_dims:
+    - 256
+    - 256
+    - 256
+    init_noise_std: 0.5
+    noise_std_type: log
+    state_dependent_std: true
+  algorithm:
+    class_name: PPO
+    learning_rate: 0.0003
+    num_learning_epochs: 5
+    num_mini_batches: 8
+    schedule: adaptive
+    value_loss_coef: 1.0
+    clip_param: 0.2
+    use_clipped_value_loss: true
+    desired_kl: 0.01
+    entropy_coef: 0.005
+    gamma: 0.99
+    normalize_rewards: true
+    reward_norm_use_ema: true
+    reward_norm_ema_alpha: 0.01
+    reward_norm_gamma: null
+    reward_norm_eps: 1.0e-08
+    reward_norm_clip: null
+    lam: 0.95
+    max_grad_norm: 1.0
+    normalize_advantage_per_mini_batch: false
+    rnd_cfg: null
+    symmetry_cfg: null

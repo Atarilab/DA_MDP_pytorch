@@ -9,43 +9,44 @@ from copy import deepcopy
 from tensordict import TensorDict
 from typing import Any
 
+from rsl_rl.algorithms import DAMDPWPO
 from rsl_rl.env import RewardBounds, TurningDoubleWellVecEnv, VecEnv
 from rsl_rl.runners import OnPolicyRunner
 
 DEFAULT_CONFIGS_BY_ENV_AND_ALGO = {
     "pointmass": {
-        "reppo": pathlib.Path("config/example_config_reppo_gpu_pointmass.yaml"),
-        "ppo": pathlib.Path("config/example_config_ppo_gpu_pointmass.yaml"),
+        "reppo": pathlib.Path("config/baselines/reppo_pointmass.yaml"),
+        "ppo": pathlib.Path("config/baselines/ppo_pointmass.yaml"),
     },
     "cheetahrun": {
-        "dmerl_maxent_wpo": pathlib.Path("config/example_config_dmerl_maxent_wpo_cheetahrun.yaml"),
-        "reppo": pathlib.Path("config/example_config_reppo_cheetahrun.yaml"),
-        "ppo": pathlib.Path("config/example_config_ppo_cheetahrun.yaml"),
+        "dmerl_maxent_wpo": pathlib.Path("config/baselines/dmerl_maxent_wpo_cheetahrun.yaml"),
+        "reppo": pathlib.Path("config/baselines/reppo_cheetahrun.yaml"),
+        "ppo": pathlib.Path("config/baselines/ppo_cheetahrun.yaml"),
     },
     "turning_double_well": {
         "da_mdp_reppo": pathlib.Path(
-            "config/example_config_da_mdp_reppo_turning_double_well_smoke.yaml"
+            "config/checks/da_reppo_turning_double_well.yaml"
         ),
         "da_mdp_ppo": pathlib.Path(
-            "config/example_config_da_mdp_ppo_turning_double_well_smoke.yaml"
+            "config/checks/da_ppo_turning_double_well.yaml"
         ),
         "da_mdp_wpo": pathlib.Path(
-            "config/example_config_da_mdp_wpo_turning_double_well_smoke.yaml"
+            "config/checks/da_wpo_turning_double_well.yaml"
         ),
-        "ppo": pathlib.Path("config/example_config_ppo_turning_double_well_smoke.yaml"),
+        "ppo": pathlib.Path("config/checks/ppo_turning_double_well.yaml"),
     },
 }
 
 _PORTABLE_CONFIGS_BY_ALGO = {
-    "ppo": pathlib.Path("config/example_config_ppo_gpu_pointmass.yaml"),
-    "reppo": pathlib.Path("config/example_config_reppo_gpu_pointmass.yaml"),
-    "dmerl_maxent_wpo": pathlib.Path("config/example_config_dmerl_maxent_wpo_cheetahrun.yaml"),
-    "da_mdp_ppo": pathlib.Path("config/example_config_da_mdp_ppo_turning_double_well_smoke.yaml"),
+    "ppo": pathlib.Path("config/baselines/ppo_pointmass.yaml"),
+    "reppo": pathlib.Path("config/baselines/reppo_pointmass.yaml"),
+    "dmerl_maxent_wpo": pathlib.Path("config/baselines/dmerl_maxent_wpo_cheetahrun.yaml"),
+    "da_mdp_ppo": pathlib.Path("config/checks/da_ppo_turning_double_well.yaml"),
     "da_mdp_reppo": pathlib.Path(
-        "config/example_config_da_mdp_reppo_turning_double_well_smoke.yaml"
+        "config/checks/da_reppo_turning_double_well.yaml"
     ),
 
-    "da_mdp_wpo": pathlib.Path("config/example_config_da_mdp_wpo_turning_double_well_smoke.yaml"),
+    "da_mdp_wpo": pathlib.Path("config/checks/da_wpo_turning_double_well.yaml"),
 }
 
 NAMED_BENCHMARK_ENV_DEFAULTS = {
@@ -285,7 +286,14 @@ def load_train_cfg(config_path: pathlib.Path) -> dict:
 
     if "runner" not in cfg:
         raise ValueError(f"Configuration at '{config_path}' must contain a top-level 'runner' key.")
-    return cfg["runner"]
+    train_cfg = cfg["runner"]
+    if train_cfg.get("algorithm", {}).get("class_name") == "DAMDPWPO":
+        policy_cfg = train_cfg.get("policy", {})
+        if policy_cfg.get("final_action_clip") is None:
+            # Materialize the default before run.json/resolved_config.yaml are
+            # written, so checkpoint evaluation uses the recorded action bound.
+            policy_cfg["final_action_clip"] = DAMDPWPO.DEFAULT_FINAL_ACTION_CLIP
+    return train_cfg
 
 
 def apply_named_benchmark_defaults(train_cfg: dict, env_name: str, algo: str) -> None:
@@ -448,10 +456,18 @@ def build_env(
     device: str,
     env_id: str | None = None,
     env_factory: str | None = None,
+    *,
+    checkpoint_evaluation: bool = False,
 ) -> tuple[VecEnv, Callable[[], None], str]:
     env_cfg = train_cfg.get("env", {})
     seed = int(train_cfg.get("seed", 1))
     resolved_backend = resolve_env_backend(env_backend, env_cfg, env_id, env_factory)
+    invariant_stackcube = train_cfg.get("policy", {}).get("stackcube_permutation_invariant", False)
+    if invariant_stackcube:
+        from examples.stackcube_observations import STACKCUBE_TASKS
+
+        if resolved_backend != "maniskill3" or env_cfg.get("task_id") not in STACKCUBE_TASKS:
+            raise ValueError("stackcube_permutation_invariant is only supported for symmetric StackCube.")
 
     if resolved_backend == "pointmass":
         env = GPUPointMassVecEnv(env_cfg=env_cfg, seed=seed, device=device)
@@ -471,8 +487,23 @@ def build_env(
 
     if resolved_backend == "maniskill3":
         from examples.maniskill3_adapter import make_env as make_maniskill3_env
+        from examples.stackcube_observations import configure_stackcube_observations
 
-        env = make_maniskill3_env(env_cfg=env_cfg, seed=seed, device=device)
+        configure_stackcube_observations(env_cfg, checkpoint_evaluation=checkpoint_evaluation)
+        env = make_maniskill3_env(
+            env_cfg=env_cfg, seed=seed, device=device, checkpoint_evaluation=checkpoint_evaluation
+        )
+        if invariant_stackcube:
+            from rsl_rl.modules.stackcube_invariant import validate_stackcube_state_schema
+
+            try:
+                if env_cfg["stack_observation_mode"] != "balanced":
+                    raise ValueError("stackcube_permutation_invariant requires stack_observation_mode='balanced'.")
+                raw = env.unwrapped
+                validate_stackcube_state_schema(raw._get_obs_state_dict(raw.get_info()))
+            except Exception:
+                env.close()
+                raise
         apply_maniskill_horizon_gamma_default(train_cfg, env.max_episode_length)
         return env, env.close, resolved_backend
 
