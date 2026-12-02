@@ -174,6 +174,8 @@ class DiffusionAlgorithmBase:
         max_grad_norm: float = 1.0,
         critic_loss_type: str | None = None,
         critic_auxiliary_loss_coef: float = 0.0,
+        cache_auxiliary_features: bool = False,
+        auxiliary_feature_batch_size: int = 8192,
         critic_auxiliary_alpha: float = 0.95,
         critic_auxiliary_reward_weight: float = 1.0,
         critic_auxiliary_feature_weight: float = 1.0,
@@ -521,6 +523,17 @@ class DiffusionAlgorithmBase:
         if critic is None:
             kind = "Q" if self.uses_q_critic else "value"
             raise ValueError(f"{type(self).__name__} requires a {kind} critic.")
+        if not isinstance(cache_auxiliary_features, bool):
+            raise ValueError("`cache_auxiliary_features` must be a boolean.")
+        if (
+            isinstance(auxiliary_feature_batch_size, bool)
+            or not isinstance(auxiliary_feature_batch_size, int)
+            or auxiliary_feature_batch_size < 1
+        ):
+            raise ValueError("`auxiliary_feature_batch_size` must be a positive integer.")
+        self.cache_auxiliary_features = cache_auxiliary_features
+        self.auxiliary_feature_batch_size = auxiliary_feature_batch_size
+        self._auxiliary_feature_targets: torch.Tensor | None = None
         inferred = "hl_gauss" if critic.output_type == "hl_gauss" else "mse"
         self.critic_loss_type = inferred if critic_loss_type is None else critic_loss_type
         if self.critic_loss_type not in {"hl_gauss", "mse", "clipped_mse"}:
@@ -678,6 +691,7 @@ class DiffusionAlgorithmBase:
             transitions: list[PolicyDiffusionTransition] = []
             values: list[torch.Tensor] = []
             q_values: list[torch.Tensor] = []
+            state_observation = None
             for step in range(self.policy.diffusion_steps):
                 self.policy.update_latent_normalization(latent)
                 augmented = self.policy.build_augmented(
@@ -685,7 +699,9 @@ class DiffusionAlgorithmBase:
                     latent,
                     step,
                     update_normalization=False,
+                    state_observation=state_observation,
                 )
+                state_observation = augmented
                 transition = self.policy.sample_step(augmented)
                 value, q_value = self._critic_at_transition(augmented, transition.next_latent)
                 transitions.append(transition)
@@ -764,7 +780,7 @@ class DiffusionAlgorithmBase:
     def soft_reward_temperature(self) -> torch.Tensor:
         if self.use_policy_temperature:
             return self.policy.alpha_temp.detach()
-        return torch.as_tensor(self.fixed_temperature, device=self.device)
+        return torch.full((), self.fixed_temperature, device=self.device)
 
     def terminal_action_log_det(
         self,
@@ -799,11 +815,11 @@ class DiffusionAlgorithmBase:
         shaped = environment_reward - soft_box_penalty
         if self.bounded_shaped_reward_floor is None:
             return shaped
-        floor = shaped.new_tensor(self.bounded_shaped_reward_floor)
+        floor = shaped.new_full((), self.bounded_shaped_reward_floor)
         smoothing = self.bounded_shaped_reward_smoothing
         if smoothing <= 0.0:
             return shaped.clamp_min(floor)
-        epsilon = shaped.new_tensor(smoothing)
+        epsilon = shaped.new_full((), smoothing)
         return floor + epsilon * functional.softplus(
             (shaped - floor) / epsilon
         )
@@ -818,7 +834,7 @@ class DiffusionAlgorithmBase:
         if self.use_policy_temperature:
             temperature = self.policy.alpha_temp.detach() if detach else self.policy.alpha_temp
         else:
-            temperature = torch.as_tensor(self.fixed_temperature, device=self.device)
+            temperature = torch.full((), self.fixed_temperature, device=self.device)
         return temperature / self._last_reward_scale
 
     def process_env_step(
@@ -1045,7 +1061,8 @@ class DiffusionAlgorithmBase:
             device=self.device,
             dtype=rewards.dtype,
         ).unsqueeze(-1)
-        discounts = torch.as_tensor(
+        discounts = torch.full(
+            (),
             self.gamma,
             device=self.device,
             dtype=rewards.dtype,
@@ -1082,7 +1099,8 @@ class DiffusionAlgorithmBase:
         ).reshape(final_env_step.shape)
         if torch.any(environment_steps < 1):
             raise ValueError("environment_steps must be positive.")
-        macro_gamma = torch.as_tensor(
+        macro_gamma = torch.full(
+            (),
             self.gamma,
             device=final_env_step.device,
             dtype=gammas.dtype,
@@ -1111,10 +1129,64 @@ class DiffusionAlgorithmBase:
     # ---------------------------------------------------------------------
 
     def _advance_policy_snapshots(self) -> None:
+        self._auxiliary_feature_targets = None
         self.rollout_policy.load_state_dict(self.policy.state_dict())
         _frozen(self.rollout_policy)
         self._prepare_auxiliary_successors()
+        if self.cache_auxiliary_features and self.critic_auxiliary_loss_coef > 0.0:
+            self._prepare_auxiliary_feature_targets()
         self._snapshots_ready = True
+
+    @torch.no_grad()
+    def _prepare_auxiliary_feature_targets(self) -> None:
+        """Encode each frozen successor once, then gather targets in minibatches.
+
+        The cache is indexed by the source rollout row. Boundary entries use
+        the retained pre-reset successor, true terminations use zero, and
+        ordinary rows use the next stored augmented observation. Chunking
+        bounds temporary activations independently of the rollout size.
+        """
+        storage = self.storage
+        observations = self._flatten_storage_tree(storage.actor_observations)
+        steps = storage.step
+        num_rows = steps * storage.num_envs
+
+        def slice_tree(tree: Any, start: int, end: int) -> Any:
+            if isinstance(tree, torch.Tensor):
+                return tree[start:end]
+            return {key: slice_tree(value, start, end) for key, value in tree.items()}
+
+        # The first N states have no predecessor inside this rollout. Shift
+        # the encoded states directly into their predecessor slots, avoiding
+        # a second full-size feature tensor.
+        for start in range(storage.num_envs, num_rows, self.auxiliary_feature_batch_size):
+            end = min(start + self.auxiliary_feature_batch_size, num_rows)
+            augmented = DiffusionAugmentedObservation.from_dict(slice_tree(observations, start, end))
+            if self.uses_q_critic:
+                actions = storage.actions[:steps].flatten(0, 1)[start:end]
+                features = self.rollout_policy.q_features(augmented, actions)
+            else:
+                features = self.rollout_policy.value_features(augmented)
+            if self._auxiliary_feature_targets is None:
+                self._auxiliary_feature_targets = features.new_zeros((num_rows, features.shape[-1]))
+            self._auxiliary_feature_targets[start - storage.num_envs : end - storage.num_envs].copy_(features)
+
+        # K=1 with a single physical step has no stored successor to encode.
+        if self._auxiliary_feature_targets is None:
+            critic = self.rollout_policy.q_critic if self.uses_q_critic else self.rollout_policy.value_critic
+            reference = storage.values
+            self._auxiliary_feature_targets = reference.new_zeros((num_rows, critic.backbone.feature_dim))
+        targets = self._auxiliary_feature_targets.view(steps, storage.num_envs, -1)
+        step_indices = torch.arange(steps, device=self.device).view(-1, 1).expand(-1, storage.num_envs)
+        env_indices = torch.arange(storage.num_envs, device=self.device).expand_as(step_indices)
+        stored, retained = self._auxiliary_successor_masks(step_indices, env_indices)
+        # masked_fill also removes NaNs from invalid successor states.
+        targets.masked_fill_(~stored.unsqueeze(-1), 0.0)
+        retained_features = storage.auxiliary_successor_features
+        if retained_features is not None:
+            selected = retained.nonzero(as_tuple=True)
+            indices = storage.auxiliary_successor_indices[selected]
+            targets[selected] = retained_features[indices]
 
     @torch.no_grad()
     def _prepare_auxiliary_successors(self) -> None:
@@ -1127,9 +1199,9 @@ class DiffusionAlgorithmBase:
             if self.uses_q_critic:
                 if successor.actions is None:
                     raise RuntimeError("Q auxiliary successors require their sampled bootstrap actions.")
-                features = self.rollout_policy.q_value_with_aux(augmented, successor.actions).features
+                features = self.rollout_policy.q_features(augmented, successor.actions)
             else:
-                features = self.rollout_policy.value_with_aux(augmented).features
+                features = self.rollout_policy.value_features(augmented)
             targets.append(features.detach())
         self.storage.auxiliary_successor_features = torch.cat(targets) if targets else None
 
@@ -1138,6 +1210,7 @@ class DiffusionAlgorithmBase:
         self.rollout_policy.load_state_dict(state)
         _frozen(self.rollout_policy)
         self._snapshots_ready = False
+        self._auxiliary_feature_targets = None
 
     def policy_snapshot_state_dict(self) -> dict[str, Any]:
         """Return the frozen rollout policy required by DA-MDP updates.
@@ -1180,6 +1253,7 @@ class DiffusionAlgorithmBase:
         state_dict: Mapping[str, Any] | None,
     ) -> None:
         """Restore frozen policy history, with old-checkpoint compatibility."""
+        self._auxiliary_feature_targets = None
         if state_dict is None:
             self.sync_rollout_policy_to_current()
             return
@@ -1287,7 +1361,7 @@ class DiffusionAlgorithmBase:
         advantages = self.storage.raw_actor_advantages[: self.storage.step]
         advantage_sum = advantages.sum()
         advantage_square_sum = advantages.square().sum()
-        advantage_count = advantages.new_tensor(float(advantages.numel()))
+        advantage_count = advantages.new_full((), float(advantages.numel()))
         if self.is_multi_gpu:
             for statistic in (
                 advantage_sum,
@@ -1324,7 +1398,7 @@ class DiffusionAlgorithmBase:
             (valid_next & final_step).sum(),
             reward_mask.sum(),
             # valid_next is boolean; preserve the row count rather than True.
-            valid_next.new_tensor(valid_next.numel(), dtype=torch.long),
+            valid_next.new_full((), valid_next.numel(), dtype=torch.long),
         ]).to(dtype=torch.float32)
         if self.is_multi_gpu:
             torch.distributed.all_reduce(
@@ -1460,15 +1534,18 @@ class DiffusionAlgorithmBase:
         )
         self.storage.value_advantages[active].copy_(advantages)
         self.storage.value_targets[active].copy_(targets)
-        raw_advantages, _ = compute_gae_td_lambda(
-            unscaled_return_rewards,
-            self.storage.values[active] * new_scale,
-            self.storage.bootstrap_values[active] * new_scale,
-            self.storage.gammas[active],
-            self.storage.lambdas[active],
-            self.storage.terminations[active],
-            self.storage.boundaries[active],
-        )
+        if self.reward_normalizer is None and self.reward_norm_clip is None:
+            raw_advantages = advantages
+        else:
+            raw_advantages, _ = compute_gae_td_lambda(
+                unscaled_return_rewards,
+                self.storage.values[active] * new_scale,
+                self.storage.bootstrap_values[active] * new_scale,
+                self.storage.gammas[active],
+                self.storage.lambdas[active],
+                self.storage.terminations[active],
+                self.storage.boundaries[active],
+            )
         self.storage.raw_actor_advantages[active].copy_(raw_advantages)
         self._prepare_timestep_sampling()
 
@@ -1710,8 +1787,13 @@ class DiffusionAlgorithmBase:
         stored_next, retained_next = self._auxiliary_successor_masks(flat_step, env_index)
         valid_next = stored_next | retained_next
 
-        feature_target = torch.zeros_like(predicted_next_features)
-        if stored_next.any():
+        cached_targets = self._auxiliary_feature_targets
+        feature_target = (
+            torch.zeros_like(predicted_next_features)
+            if cached_targets is None
+            else cached_targets[flat_step * self.storage.num_envs + env_index]
+        )
+        if cached_targets is None and stored_next.any():
             selected = stored_next.nonzero(as_tuple=False).squeeze(-1)
             selected_step = next_step[selected]
             selected_env = env_index[selected]
@@ -1726,14 +1808,14 @@ class DiffusionAlgorithmBase:
             with torch.no_grad():
                 if self.uses_q_critic:
                     next_action = self.storage.actions[selected_step, selected_env]
-                    next_features = self.rollout_policy.q_value_with_aux(
+                    next_features = self.rollout_policy.q_features(
                         next_augmented,
                         next_action,
-                    ).features
+                    )
                 else:
-                    next_features = self.rollout_policy.value_with_aux(next_augmented).features
+                    next_features = self.rollout_policy.value_features(next_augmented)
             feature_target[selected] = next_features
-        if retained_next.any():
+        if cached_targets is None and retained_next.any():
             targets = self.storage.auxiliary_successor_features
             if targets is None:
                 raise RuntimeError("Auxiliary successor targets must be prepared with the rollout critic snapshot.")
@@ -1764,7 +1846,8 @@ class DiffusionAlgorithmBase:
         ) -> torch.Tensor:
             if not self.uses_timestep_importance_sampling:
                 return (per_sample * mask).sum() / mask.sum().clamp_min(1.0)
-            target_fraction = per_sample.new_tensor(
+            target_fraction = per_sample.new_full(
+                (),
                 self._auxiliary_target_fractions[target]
             ).clamp_min(self.timestep_sampling_epsilon)
             return (per_sample * mask * importance_weight).mean() / target_fraction
@@ -1809,7 +1892,7 @@ class DiffusionAlgorithmBase:
             "Critic/aux_environment_feature": environment_feature_loss.detach(),
             "Critic/aux_diffusion_feature": diffusion_feature_loss.detach(),
             "Critic/aux_reward": reward_loss.detach(),
-            "Critic/aux_alpha": evaluation.value.new_tensor(self.critic_auxiliary_alpha),
+            "Critic/aux_alpha": evaluation.value.new_full((), self.critic_auxiliary_alpha),
             "Critic/aux_immediate_valid_fraction": (
                 immediate_mask * importance_weight
             ).mean().detach(),
@@ -2059,9 +2142,13 @@ class DiffusionAlgorithmBase:
             torch.distributed.all_reduce(kl_value, op=torch.distributed.ReduceOp.SUM)
             kl_value /= self.gpu_world_size
         if self.gpu_global_rank == 0:
-            if kl_value > 2.0 * self.desired_kl:
+            # Read once instead of synchronizing each scalar comparison.
+            # Keep tensor dtype when comparing at a threshold (e.g. FP32's
+            # representation of 0.005), matching the original schedule.
+            kl_cpu = kl_value.cpu()
+            if kl_cpu > 2.0 * self.desired_kl:
                 self.learning_rate = max(1.0e-5, self.learning_rate / 1.5)
-            elif 0.0 < kl_value < 0.5 * self.desired_kl:
+            elif 0.0 < kl_cpu < 0.5 * self.desired_kl:
                 self.learning_rate = min(1.0e-2, self.learning_rate * 1.5)
         if self.is_multi_gpu:
             value = torch.tensor(self.learning_rate, device=self.device)
@@ -2136,7 +2223,8 @@ class DiffusionAlgorithmBase:
             current.clamp_(min=minimum_log_temperature)
             applied_delta = current - reference
         return {
-            "Lagrange/temperature_update_clip_enabled": current.new_tensor(
+            "Lagrange/temperature_update_clip_enabled": current.new_full(
+                (),
                 float(self.clip_temperature_updates)
             ),
             "Lagrange/log_temperature_update": applied_delta.detach().abs(),
@@ -2145,7 +2233,8 @@ class DiffusionAlgorithmBase:
                 if self.clip_temperature_updates
                 else torch.zeros_like(current)
             ),
-            "Lagrange/minimum_temperature": current.new_tensor(
+            "Lagrange/minimum_temperature": current.new_full(
+                (),
                 self.policy.min_alpha_temp
             ),
             "Lagrange/temperature_floor_clipped": floor_clipped.to(
@@ -2213,8 +2302,10 @@ class DiffusionAlgorithmBase:
     def update(self) -> dict[str, float]:
         if not self._snapshots_ready:
             self._advance_policy_snapshots()
+        cached_auxiliary_features = self._auxiliary_feature_targets is not None
         tensor_metric_sums: dict[str, torch.Tensor] = {}
         scalar_metric_sums: dict[str, float] = {}
+        packed_metric_sums: dict[tuple[str, ...], torch.Tensor] = {}
         updates = 0
         generator = self.storage.mini_batch_generator(
             self.num_mini_batches,
@@ -2261,25 +2352,39 @@ class DiffusionAlgorithmBase:
                     **critic_metrics,
                     **self._soft_box_metrics(batch),
                 }
+                tensor_names = []
+                tensor_values = []
                 for name, value in metrics.items():
                     if isinstance(value, torch.Tensor):
-                        mean = value.detach().mean()
-                        if name in tensor_metric_sums:
-                            tensor_metric_sums[name].add_(mean)
-                        else:
-                            tensor_metric_sums[name] = mean.clone()
+                        tensor_names.append(name)
+                        detached = value.detach()
+                        tensor_values.append(detached.reshape(()) if detached.numel() == 1 else detached.mean())
                     else:
                         scalar_metric_sums[name] = scalar_metric_sums.get(name, 0.0) + float(value)
+                if tensor_values:
+                    # One vector addition instead of a mean/add kernel pair
+                    # for every scalar metric in every minibatch. Group by
+                    # schema so optional/subclass metrics can still vary.
+                    names = tuple(tensor_names)
+                    packed = torch.stack(tensor_values)
+                    if names in packed_metric_sums:
+                        packed_metric_sums[names].add_(packed)
+                    else:
+                        packed_metric_sums[names] = packed
                 updates += 1
         finally:
             self.policy.set_actor_grad(True)
             self.policy.set_critic_grad(True)
+            self._auxiliary_feature_targets = None
 
         if updates == 0:
             raise RuntimeError("Diffusion update produced no minibatches.")
         self._after_update()
         self.storage.clear()
         self._snapshots_ready = False
+        for names, packed in packed_metric_sums.items():
+            for name, value in zip(names, packed.unbind(), strict=True):
+                tensor_metric_sums[name] = tensor_metric_sums[name] + value if name in tensor_metric_sums else value
         # Synchronize all accumulated metrics in one collective per rollout,
         # rather than inside the hot minibatch loop. Without this reduction,
         # rank zero reported only its local samples even though gradients and
@@ -2288,9 +2393,13 @@ class DiffusionAlgorithmBase:
             tensor_metric_sums,
             scalar_metric_sums,
         )
+        host_metric_sums = (
+            torch.stack(list(tensor_metric_sums.values())).cpu().tolist()
+            if tensor_metric_sums else []
+        )
         averaged = {
-            name: float(value.item()) / updates
-            for name, value in tensor_metric_sums.items()
+            name: value / updates
+            for name, value in zip(tensor_metric_sums, host_metric_sums, strict=True)
         }
         averaged.update({
             name: value / updates
@@ -2301,6 +2410,7 @@ class DiffusionAlgorithmBase:
         })
         averaged["Perf/fused_adam"] = float(self.use_fused_adam)
         averaged["Perf/compiled_train_modules"] = float(self.compile_train_modules)
+        averaged["Perf/cached_auxiliary_features"] = float(cached_auxiliary_features)
         averaged.update(self.timestep_sampling_metrics())
         return averaged
 

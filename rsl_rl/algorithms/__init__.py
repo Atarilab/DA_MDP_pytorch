@@ -12,6 +12,8 @@ from .diffusion_algorithms import (
 )
 from .distillation import Distillation
 from .dmerl_maxent_wpo import DMERLMaxEntWPO
+from .legacy_distillation import Distillation as LegacyDistillation
+from .legacy_ppo import PPO as LegacyPPO
 from .ppo import PPO
 from .reppo import REPPO
 
@@ -23,4 +25,6 @@ __all__ = [
     "REPPO",
     "DMERLMaxEntWPO",
     "Distillation",
+    "LegacyPPO",
+    "LegacyDistillation",
 ]

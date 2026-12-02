@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from rsl_rl.algorithms import (
     DAMDPREPPO,
-    PPO,
+    LegacyPPO as PPO,
     REPPO,
 )
 from rsl_rl.env import RewardBounds
@@ -16,7 +16,7 @@ from rsl_rl.runners.on_policy_runner import (
     resolve_bounded_shaped_reward_config,
 )
 from rsl_rl.utils import wandb_utils
-from rsl_rl.utils.logger import Logger
+from rsl_rl.utils.legacy_logger import Logger
 from rsl_rl.utils.wandb_utils import WandbSummaryWriter
 
 
@@ -274,6 +274,15 @@ class WandbAtomicLoggingTest(unittest.TestCase):
         for namespace in (
             "Train/*",
             "Episode/*",
+            "Episode_Reward/*",
+            "Episode_Termination/*",
+            "Metrics/*",
+            "Curriculum/*",
+            "Diffusion/*",
+            "TimestepSampling/*",
+            "ForwardKernelKL/*",
+            "ForwardKernelPath/*",
+            "ForwardKernelTrustRegion/*",
             "Loss/*",
             "Policy/*",
             "Perf/*",

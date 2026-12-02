@@ -163,6 +163,13 @@ for the built-in CPU checks. With `--config`, the YAML selects the algorithm.
 Conventional PPO/REPPO and action-space maximum-entropy WPO baselines are
 available under `config/baselines/`.
 
+The vendored RSL-RL core is updated to
+[v5.5.2](https://github.com/leggedrobotics/rsl_rl/releases/tag/v5.5.2).
+Existing DA-MDP configurations and checkpoints use the compatibility training
+path; separate `actor`/`critic` or `student`/`teacher` configurations use the
+upstream v5 runner. See [RSL-RL integration](docs/configurations.md#rsl-rl-integration)
+for the API boundaries and a runnable v5 example.
+
 See the [algorithm documentation](config/algo/diffusion/README.md) for objectives,
 score guidance, diffusion samplers, and action chunking.
 

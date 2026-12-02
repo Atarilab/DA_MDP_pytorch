@@ -9,12 +9,12 @@ from torch.distributions import Normal
 from unittest.mock import patch
 
 
-from rsl_rl.algorithms.ppo import PPO
+from rsl_rl.algorithms import LegacyPPO as PPO
 from rsl_rl.algorithms.reppo import REPPO
 from rsl_rl.env import TransitionQueryResult
 from rsl_rl.networks import DiscountedRewardStdNormalizer, TanhNormal
-from rsl_rl.storage import RolloutStorage
-from rsl_rl.utils.logger import Logger
+from rsl_rl.storage import LegacyRolloutStorage as RolloutStorage
+from rsl_rl.utils.legacy_logger import Logger
 
 
 def obs(value: float) -> TensorDict:
@@ -1049,6 +1049,7 @@ class LoggerRewardNormalizationTest(unittest.TestCase):
             writer.scalars["Train/environment_steps"],
             (12_345, 3),
         )
+        self.assertEqual(writer.scalars["Train/iteration"], (3, 3))
         self.assertEqual(
             writer.scalars["Train/environment_steps_remaining"],
             (7_655, 3),
@@ -1147,6 +1148,7 @@ class LoggerRewardNormalizationTest(unittest.TestCase):
         )
 
         self.assertEqual(writer.scalars["Episode/reward"], (2.0, 2))
+        self.assertEqual(writer.scalars["Train/iteration"], (2, 2))
         self.assertEqual(logger.ep_extras, [])
 
     def test_percent_log_interval_applies_only_to_wandb_loggers(self) -> None:

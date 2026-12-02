@@ -17,7 +17,7 @@ from rsl_rl.modules import DiffusionActorCritic
 from rsl_rl.modules.diffusion import DiffusionAugmentedObservation, DiffusionStepEvaluation
 from rsl_rl.runners import OnPolicyRunner
 from rsl_rl.storage import DiffusionRolloutStorage
-from rsl_rl.utils.logger import Logger
+from rsl_rl.utils.legacy_logger import Logger
 
 
 class _ChunkTestEnv(VecEnv):

@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import torch
 from collections.abc import Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
@@ -562,7 +563,8 @@ class _DiffusionTrustRegion:
                 dual_loss=zero,
                 metrics={
                     "ForwardKernelTrustRegion/value": zero.detach(),
-                    "ForwardKernelTrustRegion/is_path_log_change": zero.new_tensor(
+                    "ForwardKernelTrustRegion/is_path_log_change": zero.new_full(
+                        (),
                         float(self.forward_kernel_constraint_type == "path_log_change")
                     ),
                     "ForwardKernelKL/value": analytic_kl_mean.detach(),
@@ -570,9 +572,12 @@ class _DiffusionTrustRegion:
                     "ForwardKernelKL/measured": zero.new_ones(()),
                     "ForwardKernelTrustRegion/enabled": zero.detach(),
                     "ForwardKernelKL/clipped_fraction": zero.detach(),
-                    "ForwardKernelKL/configured_bound": zero.new_tensor(self.configured_forward_kernel_kl_bound or 0.0),
-                    "ForwardKernelKL/effective_bound": zero.new_tensor(self.forward_kernel_kl_bound or 0.0),
-                    "ForwardKernelKL/action_chunk_multiplier": zero.new_tensor(
+                    "ForwardKernelKL/configured_bound": zero.new_full(
+                        (), self.configured_forward_kernel_kl_bound or 0.0
+                    ),
+                    "ForwardKernelKL/effective_bound": zero.new_full((), self.forward_kernel_kl_bound or 0.0),
+                    "ForwardKernelKL/action_chunk_multiplier": zero.new_full(
+                        (),
                         self.forward_kernel_kl_bound_action_chunk_multiplier
                     ),
                     "ForwardKernelPath/abs_log_change": zero.detach(),
@@ -580,13 +585,16 @@ class _DiffusionTrustRegion:
                     "ForwardKernelPath/mean_square_log_change": zero.detach(),
                     "ForwardKernelPath/signed_log_change": zero.detach(),
                     "ForwardKernelPath/state_max": zero.detach(),
-                    "ForwardKernelPath/num_samples": zero.new_tensor(
+                    "ForwardKernelPath/num_samples": zero.new_full(
+                        (),
                         self.forward_kernel_path_num_samples
                     ),
-                    "ForwardKernelPath/uses_batch_max": zero.new_tensor(
+                    "ForwardKernelPath/uses_batch_max": zero.new_full(
+                        (),
                         float(self.forward_kernel_path_state_reduction == "max")
                     ),
-                    "ForwardKernelPath/uses_l2_penalty": zero.new_tensor(
+                    "ForwardKernelPath/uses_l2_penalty": zero.new_full(
+                        (),
                         float(self.forward_kernel_path_penalty == "l2")
                     ),
                     "Lagrange/alpha_forward_kernel_kl": self.policy.alpha_forward_kernel_kl.detach(),
@@ -722,7 +730,8 @@ class _DiffusionTrustRegion:
             dual_loss=dual_loss,
             metrics={
                 "ForwardKernelTrustRegion/value": reported_value.detach(),
-                "ForwardKernelTrustRegion/is_path_log_change": dual_mean.new_tensor(
+                "ForwardKernelTrustRegion/is_path_log_change": dual_mean.new_full(
+                    (),
                     float(self.forward_kernel_constraint_type == "path_log_change")
                 ),
                 "ForwardKernelKL/value": analytic_kl_mean.detach(),
@@ -730,9 +739,10 @@ class _DiffusionTrustRegion:
                 "ForwardKernelKL/measured": zero.new_ones(()),
                 "ForwardKernelTrustRegion/enabled": zero.new_ones(()),
                 "ForwardKernelKL/clipped_fraction": clipped_fraction.detach(),
-                "ForwardKernelKL/configured_bound": dual_mean.new_tensor(self.configured_forward_kernel_kl_bound),
-                "ForwardKernelKL/effective_bound": dual_mean.new_tensor(self.forward_kernel_kl_bound),
-                "ForwardKernelKL/action_chunk_multiplier": dual_mean.new_tensor(
+                "ForwardKernelKL/configured_bound": dual_mean.new_full((), self.configured_forward_kernel_kl_bound),
+                "ForwardKernelKL/effective_bound": dual_mean.new_full((), self.forward_kernel_kl_bound),
+                "ForwardKernelKL/action_chunk_multiplier": dual_mean.new_full(
+                    (),
                     self.forward_kernel_kl_bound_action_chunk_multiplier
                 ),
                 "ForwardKernelPath/abs_log_change": (
@@ -744,13 +754,16 @@ class _DiffusionTrustRegion:
                 "ForwardKernelPath/mean_square_log_change": path_mean_square_value.detach(),
                 "ForwardKernelPath/signed_log_change": signed_path_mean.detach(),
                 "ForwardKernelPath/state_max": path_state_max.detach(),
-                "ForwardKernelPath/num_samples": dual_mean.new_tensor(
+                "ForwardKernelPath/num_samples": dual_mean.new_full(
+                    (),
                     self.forward_kernel_path_num_samples
                 ),
-                "ForwardKernelPath/uses_batch_max": dual_mean.new_tensor(
+                "ForwardKernelPath/uses_batch_max": dual_mean.new_full(
+                    (),
                     float(self.forward_kernel_path_state_reduction == "max")
                 ),
-                "ForwardKernelPath/uses_l2_penalty": dual_mean.new_tensor(
+                "ForwardKernelPath/uses_l2_penalty": dual_mean.new_full(
+                    (),
                     float(self.forward_kernel_path_penalty == "l2")
                 ),
                 "Lagrange/alpha_forward_kernel_kl": self.policy.alpha_forward_kernel_kl.detach(),
@@ -839,21 +852,25 @@ class _DiffusionTrustRegion:
             "Entropy/transformed_lower_bound": (
                 temperature_entropy.mean().detach()
             ),
-            "Entropy/path_total_target": path_entropy_lower_bound.new_tensor(
+            "Entropy/path_total_target": path_entropy_lower_bound.new_full(
+                (),
                 self.target_entropy
             ),
             "Entropy/temperature_jacobian_estimator_disabled": (
-                path_entropy_lower_bound.new_tensor(
+                path_entropy_lower_bound.new_full(
+                    (),
                     float(estimator == "disabled")
                 )
             ),
             "Entropy/temperature_jacobian_estimator_fresh_terminal_sample": (
-                path_entropy_lower_bound.new_tensor(
+                path_entropy_lower_bound.new_full(
+                    (),
                     float(estimator == "fresh_terminal_sample")
                 )
             ),
             "Entropy/temperature_jacobian_estimator_fresh_terminal_erf_gaussian": (
-                path_entropy_lower_bound.new_tensor(
+                path_entropy_lower_bound.new_full(
+                    (),
                     float(estimator == "fresh_terminal_erf_gaussian")
                 )
             ),
@@ -918,19 +935,23 @@ class _DiffusionTrustRegion:
             # Preserve these established keys as aliases for the statistic
             # that actually controls the temperature.
             "Entropy/lower_bound": entropy_mean.detach(),
-            "Entropy/target": entropy_estimate.new_tensor(
+            "Entropy/target": entropy_estimate.new_full(
+                (),
                 self.temperature_target_entropy
             ),
-            "Entropy/path_target": entropy_estimate.new_tensor(
+            "Entropy/path_target": entropy_estimate.new_full(
+                (),
                 self.path_target_entropy
             ),
-            "Entropy/prior": entropy_estimate.new_tensor(self.prior_entropy),
-            "Entropy/prior_reference": entropy_estimate.new_tensor(
+            "Entropy/prior": entropy_estimate.new_full((), self.prior_entropy),
+            "Entropy/prior_reference": entropy_estimate.new_full(
+                (),
                 self.target_prior_entropy
             ),
             "Entropy/gap": entropy_gap.detach(),
             "Entropy/temperature_estimate": entropy_mean.detach(),
-            "Entropy/temperature_target": entropy_estimate.new_tensor(
+            "Entropy/temperature_target": entropy_estimate.new_full(
+                (),
                 self.temperature_target_entropy
             ),
             "Entropy/temperature_gap": entropy_gap.detach(),
@@ -938,11 +959,12 @@ class _DiffusionTrustRegion:
             "Lagrange/temperature_loss": temperature_loss.detach(),
             "Lagrange/alpha_kl": self.policy.alpha_kl.detach(),
             "Lagrange/kl_loss": kl_loss.detach(),
-            "Lagrange/use_log_dual_loss": entropy_estimate.new_tensor(float(self.use_log_dual_loss)),
+            "Lagrange/use_log_dual_loss": entropy_estimate.new_full((), float(self.use_log_dual_loss)),
             "Policy/local_or_chain_kl": kl_per_sample.mean().detach(),
-            "Policy/configured_kl_bound": entropy_estimate.new_tensor(self.configured_kl_bound),
-            "Policy/effective_kl_bound": entropy_estimate.new_tensor(self.kl_bound),
-            "Policy/kl_bound_action_chunk_multiplier": entropy_estimate.new_tensor(
+            "Policy/configured_kl_bound": entropy_estimate.new_full((), self.configured_kl_bound),
+            "Policy/effective_kl_bound": entropy_estimate.new_full((), self.kl_bound),
+            "Policy/kl_bound_action_chunk_multiplier": entropy_estimate.new_full(
+                (),
                 self.kl_bound_action_chunk_multiplier
             ),
         }
@@ -1164,10 +1186,17 @@ class DAMDPPPO(_DiffusionTrustRegion, DiffusionAlgorithmBase):
             # Mode 2 also takes a non-reparameterized current-policy sample
             # when automatic temperature tuning is active; that independent
             # sample is used only by the detached entropy constraint below.
-            fresh_transition = self.policy.sample_step(
-                augmented,
-                reparameterize=self.entropy_actor_loss_mode == "separate_path_loss",
-            )
+            reverse_kernel = getattr(evaluation, "reverse_kernel", None)
+            sample_kwargs = {} if reverse_kernel is None else {"reverse_kernel": reverse_kernel}
+            # The current kernel has already been evaluated for the PPO ratio.
+            # Draw fresh noise from it, preserving the independent entropy
+            # estimator. Temperature-only samples never need an autograd graph.
+            with nullcontext() if needs_fresh_actor_transition else torch.no_grad():
+                fresh_transition = self.policy.sample_step(
+                    augmented,
+                    reparameterize=self.entropy_actor_loss_mode == "separate_path_loss",
+                    **sample_kwargs,
+                )
             fresh_p_log_prob = _as_column(fresh_transition.p_log_prob)
             if self.forward_kernel_kl_enabled:
                 fresh_p_log_prob = self._forward_primary_log_prob(
@@ -1210,9 +1239,9 @@ class DAMDPPPO(_DiffusionTrustRegion, DiffusionAlgorithmBase):
             )
 
         if self.uses_timestep_importance_sampling:
-            advantage_mean = raw_advantage.new_tensor(self._full_advantage_mean)
+            advantage_mean = raw_advantage.new_full((), self._full_advantage_mean)
             advantage_scale = (
-                raw_advantage.new_tensor(self._full_advantage_scale)
+                raw_advantage.new_full((), self._full_advantage_scale)
                 if self.normalize_advantage_per_mini_batch
                 else raw_advantage.new_ones(())
             )
@@ -1367,25 +1396,30 @@ class DAMDPPPO(_DiffusionTrustRegion, DiffusionAlgorithmBase):
                 ).detach(),
                 "PPO/advantage_center": advantage_mean,
                 "PPO/advantage_scale": advantage_scale,
-                "PPO/entropy_mode_soft_advantage_fresh_forward": primary.new_tensor(
+                "PPO/entropy_mode_soft_advantage_fresh_forward": primary.new_full(
+                    (),
                     float(self.entropy_actor_loss_mode == "soft_advantage_fresh_forward")
                 ),
-                "PPO/entropy_mode_soft_advantage_clipped_forward": primary.new_tensor(
+                "PPO/entropy_mode_soft_advantage_clipped_forward": primary.new_full(
+                    (),
                     float(self.entropy_actor_loss_mode == "soft_advantage_clipped_forward")
                 ),
-                "PPO/entropy_mode_separate_path_loss": primary.new_tensor(
+                "PPO/entropy_mode_separate_path_loss": primary.new_full(
+                    (),
                     float(self.entropy_actor_loss_mode == "separate_path_loss")
                 ),
                 "Entropy/lower_bound": entropy_mean.detach(),
-                "Entropy/target": entropy_lower.new_tensor(
+                "Entropy/target": entropy_lower.new_full(
+                    (),
                     self.temperature_target_entropy
                 ),
-                "Entropy/path_target": entropy_lower.new_tensor(self.path_target_entropy),
-                "Entropy/prior": entropy_lower.new_tensor(self.prior_entropy),
-                "Entropy/prior_reference": entropy_lower.new_tensor(self.target_prior_entropy),
+                "Entropy/path_target": entropy_lower.new_full((), self.path_target_entropy),
+                "Entropy/prior": entropy_lower.new_full((), self.prior_entropy),
+                "Entropy/prior_reference": entropy_lower.new_full((), self.target_prior_entropy),
                 "Entropy/gap": entropy_gap.detach(),
                 "Entropy/temperature_estimate": entropy_mean.detach(),
-                "Entropy/temperature_target": entropy_lower.new_tensor(
+                "Entropy/temperature_target": entropy_lower.new_full(
+                    (),
                     self.temperature_target_entropy
                 ),
                 "Entropy/temperature_gap": entropy_gap.detach(),
@@ -1394,11 +1428,11 @@ class DAMDPPPO(_DiffusionTrustRegion, DiffusionAlgorithmBase):
                 "Lagrange/alpha_kl": self.policy.alpha_kl.detach(),
                 "Lagrange/actor_kl_loss": actor_kl_loss.detach(),
                 "Lagrange/kl_loss": kl_lagrangian_loss.detach(),
-                "Lagrange/use_log_dual_loss": primary.new_tensor(float(self.use_log_dual_loss)),
+                "Lagrange/use_log_dual_loss": primary.new_full((), float(self.use_log_dual_loss)),
                 "Policy/local_or_chain_kl": kl_mean.detach(),
-                "Policy/configured_kl_bound": primary.new_tensor(self.configured_kl_bound or 0.0),
-                "Policy/effective_kl_bound": primary.new_tensor(self.kl_bound or 0.0),
-                "Policy/kl_bound_action_chunk_multiplier": primary.new_tensor(self.kl_bound_action_chunk_multiplier),
+                "Policy/configured_kl_bound": primary.new_full((), self.configured_kl_bound or 0.0),
+                "Policy/effective_kl_bound": primary.new_full((), self.kl_bound or 0.0),
+                "Policy/kl_bound_action_chunk_multiplier": primary.new_full((), self.kl_bound_action_chunk_multiplier),
                 **temperature_entropy_metrics,
                 **forward_kl.metrics,
             },
@@ -1670,7 +1704,8 @@ class DAMDPREPPO(_DiffusionTrustRegion, DiffusionAlgorithmBase):
                     self.chain_importance_weight(batch, terminal_log_det)
                     * terminal_log_det
                 ).mean().detach(),
-                "REPPO/reuse_current_reverse_kernel_evaluation": primary.new_tensor(
+                "REPPO/reuse_current_reverse_kernel_evaluation": primary.new_full(
+                    (),
                     float(self.reuse_current_reverse_kernel_evaluation)
                 ),
                 **self.policy.diffusion.q_gradient_drift_metrics(),
@@ -1954,7 +1989,8 @@ class DAMDPWPO(_DiffusionTrustRegion, DiffusionAlgorithmBase):
                     self.chain_importance_weight(batch, terminal_log_det)
                     * terminal_log_det
                 ).mean().detach(),
-                "WPO/gaussian_fisher_preconditioning": primary_per_sample.new_tensor(
+                "WPO/gaussian_fisher_preconditioning": primary_per_sample.new_full(
+                    (),
                     float(self.gaussian_fisher_preconditioning)
                 ),
                 **(self.policy.diffusion.wpo_fisher_metrics() if self.gaussian_fisher_preconditioning else {}),

@@ -6,6 +6,82 @@ training seed; `--task-id` selects a MuJoCo Playground task. Changing batch size
 or diffusion depth can change the experiment, so the G1 depth variants are
 provided explicitly.
 
+## RSL-RL integration
+
+The upstream core is vendored from
+[RSL-RL v5.5.2](https://github.com/leggedrobotics/rsl_rl/tree/v5.5.2), commit
+`11563319134f987f70fb034410496fe3cc7327a9`, the latest stable release checked on
+2026-11-02. `rsl_rl.__upstream_version__` and `rsl_rl.__upstream_commit__` expose
+this provenance. This distribution supplies the `rsl_rl` Python package itself;
+it does not install a second overlapping `rsl-rl-lib` distribution.
+
+The v5 core includes separate actor/critic models, distributions, named rollout
+batches, PPO/distillation, RND/symmetry extensions, and logging writers. Those
+implementations follow the tagged upstream source. The upstream runner files
+live in `runners/upstream_on_policy_runner.py` and
+`runners/upstream_distillation_runner.py`; the latter imports the former.
+ONNX export explicitly uses `dynamo=False` to support recurrent exports with
+the locked PyTorch 2.9.1/ONNXScript versions. The shared `VecEnv` retains the
+project's reward-bound and terminal-observation extensions.
+
+Existing `policy` configurations still select the DA-MDP runner and its
+experiment-specific algorithm implementations. This preserves diffusion
+losses, timeout handling, action chunking, logging, and checkpoint continuation.
+The DA-MDP algorithms have **not** been rewritten around v5's separate models
+or `RolloutStorage.Batch`. In particular, the baseline `class_name: PPO` in an
+existing `policy` configuration still selects the project's modified PPO.
+
+For direct Python integrations, the contracts are explicit:
+
+| API | RSL-RL v5 | Existing DA-MDP/baseline contract |
+|---|---|---|
+| Algorithm imports from `rsl_rl.algorithms` | `PPO`, `Distillation` | `LegacyPPO`, `LegacyDistillation`; DA-MDP/REPPO/WPO names stay the same |
+| Storage imports from `rsl_rl.storage` | `RolloutStorage` yields named `Batch` objects | `LegacyRolloutStorage` yields tuples; `DiffusionRolloutStorage` stays the same |
+| Model components | `rsl_rl.models`, `rsl_rl.modules` | Existing `ActorCritic`, `ActorQ`, diffusion modules, and `rsl_rl.networks` remain available |
+| Logger | `rsl_rl.utils.logger.Logger` | `rsl_rl.utils.legacy_logger.Logger` |
+| Observation defaults | `rsl_rl.utils.resolve_obs_groups` | `rsl_rl.utils.legacy_utils.resolve_obs_groups` |
+
+`OnPolicyRunner(env, cfg, ...)` dispatches by configuration: `policy` selects
+the existing runner; separate model keys select v5. Mixed schemas are rejected.
+`DistillationRunner` applies the same selection. Use `UpstreamOnPolicyRunner`
+or `UpstreamDistillationRunner` explicitly when subclassing the v5 runners.
+The two checkpoint formats are separate: continue existing checkpoints with
+their original configurations; do not reinterpret their weights as v5 models.
+
+The benchmark CLI (`examples/train.py`) and evaluation helpers keep their
+existing `policy` schema and extended runner callbacks. To use native v5
+configuration and methods, this CPU example needs only the base installation:
+
+```python
+from rsl_rl.env import TurningDoubleWellVecEnv
+from rsl_rl.runners import OnPolicyRunner
+
+env = TurningDoubleWellVecEnv(
+    env_cfg={"num_envs": 4, "max_episode_length": 20}, device="cpu", seed=1
+)
+cfg = {
+    "num_steps_per_env": 4,
+    "save_interval": 100,
+    "obs_groups": {"actor": ["policy"], "critic": ["policy"]},
+    "actor": {
+        "class_name": "MLPModel",
+        "hidden_dims": [32, 32],
+        "distribution_cfg": {"class_name": "GaussianDistribution", "init_std": 0.5},
+    },
+    "critic": {"class_name": "MLPModel", "hidden_dims": [32, 32]},
+    "algorithm": {"class_name": "PPO", "num_learning_epochs": 1, "num_mini_batches": 1},
+}
+runner = OnPolicyRunner(env, cfg, log_dir=None, device="cpu")
+runner.learn(2)
+actions = runner.get_inference_policy()(env.get_observations())
+```
+
+`tests/upstream/` contains the v5.5.2 regression suite, with test module paths
+adjusted for its location and recurrent ONNX tests using the same exporter as
+the runner. Existing regression tests explicitly import the legacy classes
+where they test the older algorithm/storage/logger contract. See
+[validation](validation.md) for the checks and their scope.
+
 ## Manipulation experiments
 
 These settings correspond to the paper's **StackCube: Task, Training, and

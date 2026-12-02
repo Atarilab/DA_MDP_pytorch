@@ -188,7 +188,7 @@ def soft_box_log_density(
         return absolute + functional.softplus(-2.0 * absolute) - math.log(2.0)
 
     scaled_value = value / temperature
-    scaled_bound = value.new_tensor(bound / temperature)
+    scaled_bound = value.new_full((), bound / temperature)
     log_denominator = torch.logaddexp(
         log_cosh(scaled_value),
         log_cosh(scaled_bound),
@@ -335,7 +335,9 @@ class RunningMeanStd(nn.Module):
             batch_mean = (batch_mean + other_mean) * 0.5
 
         old_count = self.count.to(device=self.mean.device, dtype=stats_dtype)
-        added_count = torch.as_tensor(batch_count, device=self.mean.device, dtype=stats_dtype)
+        # Construct constants on device: copying a Python scalar through a CPU
+        # tensor synchronizes CUDA, even during otherwise asynchronous rollout.
+        added_count = torch.full((), batch_count, device=self.mean.device, dtype=stats_dtype)
         total_count = old_count + added_count
         delta = batch_mean - self.mean
         new_mean = self.mean + delta * (added_count / total_count)
@@ -702,6 +704,9 @@ class DiffusionStepEvaluation:
     p_scale: Tensor
     q_log_prob: Tensor
     p_log_prob: Tensor
+    # Reuse the current reverse kernel for an independent entropy sample.
+    # Defaults to None for callers constructing evaluations from stored tensors.
+    reverse_kernel: DiagonalKernelDistribution | None = None
 
     @property
     def log_ratio(self) -> Tensor:
@@ -2240,17 +2245,20 @@ class DiffusionKernel(nn.Module):
             "Diffusion/prior_terminal_q_interpolation_mean": (
                 interpolation.mean().detach()
             ),
-            "Diffusion/use_prior_terminal_q_guidance": base_control.new_tensor(
+            "Diffusion/use_prior_terminal_q_guidance": base_control.new_full(
+                (),
                 float(self.use_prior_terminal_q_guidance)
             ),
-            "Diffusion/learn_langevin_guidance_schedule": base_control.new_tensor(
+            "Diffusion/learn_langevin_guidance_schedule": base_control.new_full(
+                (),
                 float(self.learn_langevin_guidance_schedule)
             ),
             "Diffusion/guidance_gradient_abs_max": guidance_gradient.abs().max().detach(),
             "Diffusion/guidance_gradient_clip_fraction": (
                 guidance_gradient.abs() > self.q_gradient_clip
             ).float().mean().detach(),
-            "Diffusion/use_target_score_guidance": base_control.new_tensor(
+            "Diffusion/use_target_score_guidance": base_control.new_full(
+                (),
                 float(self.use_target_score_guidance)
             ),
             "Diffusion/q_gradient_scale_abs_mean": scale.abs().mean().detach(),
@@ -2306,7 +2314,6 @@ class DiffusionKernel(nn.Module):
         if self.independent_forward_diffusion_coefficients:
             return functional.softplus(self.raw_forward_eta)
         return self.eta
-
 
     @property
     def beta_retention(self) -> Tensor:
@@ -2612,7 +2619,6 @@ class DiffusionKernel(nn.Module):
             reference=reference,
             batch_shape=batch_shape,
         )
-
 
     def reverse_distribution(
         self,
@@ -3169,19 +3175,25 @@ class DiffusionValueCritic(nn.Module):
                     self.backbone.feature_dim,
                 )
 
-    def evaluate(self, augmented: DiffusionAugmentedObservation) -> DiffusionValueEvaluation:
-        features = self.backbone(
+    def encode(self, augmented: DiffusionAugmentedObservation) -> Tensor:
+        """Return critic features without running value or prediction heads."""
+        return self.backbone(
             augmented.critic_state_normalized,
             (augmented.critic_latent_normalized,),
             augmented.diffusion_index,
         )
+
+    def evaluate(
+        self, augmented: DiffusionAugmentedObservation, *, compute_auxiliary: bool = True
+    ) -> DiffusionValueEvaluation:
+        features = self.encode(augmented)
         logits = None
         if self.output_type == "hl_gauss":
             value, logits = self.value_head(features, return_logits=True)
             value = value.unsqueeze(-1)
         else:
             value = self.value_head(features)
-        if self.auxiliary_heads:
+        if self.auxiliary_heads and compute_auxiliary:
             if self.dmerl_architecture:
                 predictions = self.auxiliary_prediction(features)
                 predicted_reward = predictions[..., :1]
@@ -3288,23 +3300,29 @@ class DiffusionQCritic(nn.Module):
                     self.backbone.feature_dim,
                 )
 
-    def evaluate(
-        self,
-        augmented: DiffusionAugmentedObservation,
-        critic_action: Tensor,
-    ) -> DiffusionValueEvaluation:
-        features = self.backbone(
+    def encode(self, augmented: DiffusionAugmentedObservation, critic_action: Tensor) -> Tensor:
+        """Return critic features without running value or prediction heads."""
+        return self.backbone(
             augmented.critic_state_normalized,
             (critic_action,),
             augmented.diffusion_index,
         )
+
+    def evaluate(
+        self,
+        augmented: DiffusionAugmentedObservation,
+        critic_action: Tensor,
+        *,
+        compute_auxiliary: bool = True,
+    ) -> DiffusionValueEvaluation:
+        features = self.encode(augmented, critic_action)
         logits = None
         if self.output_type == "hl_gauss":
             value, logits = self.value_head(features, return_logits=True)
             value = value.unsqueeze(-1)
         else:
             value = self.value_head(features)
-        if self.auxiliary_heads:
+        if self.auxiliary_heads and compute_auxiliary:
             if self.dmerl_architecture:
                 predictions = self.auxiliary_prediction(features)
                 predicted_reward = predictions[..., :1]
@@ -3334,7 +3352,7 @@ class DiffusionQCritic(nn.Module):
         *,
         return_logits: bool = False,
     ) -> Tensor | tuple[Tensor, Tensor]:
-        evaluation = self.evaluate(augmented, critic_action)
+        evaluation = self.evaluate(augmented, critic_action, compute_auxiliary=False)
         if return_logits:
             if evaluation.logits is None:
                 raise RuntimeError("A scalar Q critic does not produce categorical logits.")
@@ -3858,7 +3876,11 @@ class DiffusionPolicy(nn.Module):
 
     def _step_tensor(self, step: int | float | Tensor, reference: Tensor) -> Tensor:
         batch_shape = reference.shape[:-1]
-        step_tensor = torch.as_tensor(step, device=reference.device)
+        step_tensor = (
+            torch.full((), step, device=reference.device)
+            if isinstance(step, (int, float))
+            else torch.as_tensor(step, device=reference.device)
+        )
         if step_tensor.ndim == 0:
             step_tensor = step_tensor.expand(*batch_shape, 1)
         elif step_tensor.shape == batch_shape:
@@ -3914,9 +3936,18 @@ class DiffusionPolicy(nn.Module):
         step: int | float | Tensor,
         *,
         update_normalization: bool = False,
+        state_observation: DiffusionAugmentedObservation | None = None,
     ) -> DiffusionAugmentedObservation:
-        actor_state = self.get_actor_state(obs)
-        critic_state = self.get_critic_state(obs)
+        """Build a row, optionally reusing the state of the same diffusion chain.
+
+        ``state_observation`` must belong to the same physical observation and
+        frozen state-normalizer snapshot. Latent normalization still uses the
+        current snapshot on every call.
+        """
+        if state_observation is not None and update_normalization:
+            raise ValueError("Cannot reuse state observations while updating state normalization.")
+        actor_state = self.get_actor_state(obs) if state_observation is None else state_observation.actor_state
+        critic_state = self.get_critic_state(obs) if state_observation is None else state_observation.critic_state
         if latent.shape[:-1] != actor_state.shape[:-1] or latent.shape[-1] != self.num_actions:
             raise ValueError(
                 f"Latent shape {tuple(latent.shape)} must have batch shape {tuple(actor_state.shape[:-1])} "
@@ -3925,16 +3956,22 @@ class DiffusionPolicy(nn.Module):
         if update_normalization:
             self.update_normalization(obs, latent)
 
-        actor_state_transform = (
-            self.actor_state_normalizer.snapshot()
-            if self.actor_obs_normalization
-            else self._identity_transform(actor_state)
-        )
-        critic_state_transform = (
-            self.critic_state_normalizer.snapshot()
-            if self.critic_obs_normalization
-            else self._identity_transform(critic_state)
-        )
+        if state_observation is None:
+            actor_state_transform = (
+                self.actor_state_normalizer.snapshot()
+                if self.actor_obs_normalization
+                else self._identity_transform(actor_state)
+            )
+            critic_state_transform = (
+                self.critic_state_normalizer.snapshot()
+                if self.critic_obs_normalization
+                else self._identity_transform(critic_state)
+            )
+            actor_state_normalized = actor_state_transform.normalize(actor_state)
+            critic_state_normalized = critic_state_transform.normalize(critic_state)
+        else:
+            actor_state_normalized = state_observation.actor_state_normalized
+            critic_state_normalized = state_observation.critic_state_normalized
         actor_latent_transform = (
             self.actor_latent_normalizer.snapshot()
             if self.actor_latent_normalization
@@ -3953,8 +3990,8 @@ class DiffusionPolicy(nn.Module):
             latent=latent,
             step=chain_step,
             diffusion_index=diffusion_index,
-            actor_state_normalized=actor_state_transform.normalize(actor_state),
-            critic_state_normalized=critic_state_transform.normalize(critic_state),
+            actor_state_normalized=actor_state_normalized,
+            critic_state_normalized=critic_state_normalized,
             actor_latent_normalized=actor_latent_transform.normalize(latent),
             critic_latent_normalized=critic_latent_transform.normalize(latent),
             actor_latent_transform=actor_latent_transform,
@@ -4201,7 +4238,6 @@ class DiffusionPolicy(nn.Module):
             dtype=augmented.latent.dtype,
         )
 
-
     def forward_kernel_score_at_current_latent(
         self,
         augmented: DiffusionAugmentedObservation,
@@ -4285,8 +4321,9 @@ class DiffusionPolicy(nn.Module):
         deterministic: bool = False,
         reparameterize: bool = False,
         prior: DiagonalKernelDistribution | None = None,
+        reverse_kernel: DiagonalKernelDistribution | None = None,
     ) -> DiffusionTransition:
-        q_dist = self.reverse_distribution(augmented, prior=prior)
+        q_dist = self.reverse_distribution(augmented, prior=prior) if reverse_kernel is None else reverse_kernel
         if deterministic:
             next_latent = q_dist.mean
         elif reparameterize:
@@ -4445,6 +4482,7 @@ class DiffusionPolicy(nn.Module):
             p_scale=p_dist.scale,
             q_log_prob=q_dist.log_prob(next_latent),
             p_log_prob=p_dist.log_prob(augmented.latent),
+            reverse_kernel=q_dist,
         )
 
     def action_scores(
@@ -4486,7 +4524,7 @@ class DiffusionPolicy(nn.Module):
     ) -> Tensor | tuple[Tensor, Tensor]:
         if self.value_critic is None:
             raise RuntimeError("This diffusion policy was constructed without a value critic.")
-        evaluation = self.value_critic.evaluate(augmented)
+        evaluation = self.value_critic.evaluate(augmented, compute_auxiliary=False)
         if return_logits:
             if evaluation.logits is None:
                 raise RuntimeError("A scalar value critic does not produce categorical logits.")
@@ -4497,6 +4535,12 @@ class DiffusionPolicy(nn.Module):
         if self.value_critic is None:
             raise RuntimeError("This diffusion policy was constructed without a value critic.")
         return self.value_critic.evaluate(augmented)
+
+    def value_features(self, augmented: DiffusionAugmentedObservation) -> Tensor:
+        """Encode a frozen auxiliary target without evaluating unused heads."""
+        if self.value_critic is None:
+            raise RuntimeError("This diffusion policy was constructed without a value critic.")
+        return self.value_critic.encode(augmented)
 
     def set_soft_box_reward_scale(self, scale: float) -> None:
         """Set the raw-reward to critic-unit conversion used by the barrier."""
@@ -4621,6 +4665,12 @@ class DiffusionPolicy(nn.Module):
             critic_action,
         )
 
+    def q_features(self, augmented: DiffusionAugmentedObservation, next_latent: Tensor) -> Tensor:
+        """Encode a Q auxiliary target with the same action transform as Q."""
+        if self.q_critic is None:
+            raise RuntimeError("This diffusion policy was constructed without a Q critic.")
+        return self.q_critic.encode(augmented, self.transform_critic_action(next_latent))
+
     def q_value_with_aux(
         self,
         augmented: DiffusionAugmentedObservation,
@@ -4718,13 +4768,17 @@ class DiffusionPolicy(nn.Module):
         )
         latents = [latent]
         transitions = []
+        state_observation = None
         for step in range(self.diffusion_steps):
             augmented = self.build_augmented(
                 obs,
                 latent,
                 step,
                 update_normalization=update_normalization,
+                state_observation=state_observation,
             )
+            if not update_normalization:
+                state_observation = augmented
             if sampler == "ode":
                 transition = self.sample_probability_flow_ode_step(augmented)
             elif sampler == "gaussian_mean":
@@ -4837,7 +4891,7 @@ class DiffusionPolicy(nn.Module):
             bound = self.final_action_smooth_box_bound
             temperature = self.final_action_smooth_box_temperature
             scaled_latent = latent / temperature
-            scaled_bound = latent.new_tensor(bound / temperature)
+            scaled_bound = latent.new_full((), bound / temperature)
 
             def log_cosh(value: Tensor) -> Tensor:
                 absolute = value.abs()

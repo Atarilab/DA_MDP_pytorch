@@ -3,6 +3,8 @@ from __future__ import annotations
 import torch
 from tensordict import TensorDict
 
+import pytest
+
 from rsl_rl.storage.diffusion_rollout_storage import (
     DiffusionRolloutStorage,
     DiffusionTransition,
@@ -16,6 +18,7 @@ def _make_storage(
     num_base_steps: int = 1,
     num_diffusion_steps: int = 3,
     observation_kind: str = "mapping",
+    share_observations: bool = False,
 ) -> DiffusionRolloutStorage:
     observation_data = {
         "state": torch.zeros(num_envs, 3),
@@ -36,7 +39,41 @@ def _make_storage(
         gae_lambda=0.5,
         discount_mode="environment_time",
         store_forward_kernel_parameters=True,
+        share_actor_critic_observations=share_observations,
     )
+
+
+@pytest.mark.parametrize("observation_kind", ["mapping", "tensordict"])
+def test_shared_observation_storage_preserves_batches_and_owns_data(observation_kind: str) -> None:
+    batches = []
+    for shared in (False, True):
+        storage = _make_storage(num_envs=2, observation_kind=observation_kind, share_observations=shared)
+        assert (storage.actor_observations is storage.critic_observations) is shared
+        for step in range(3):
+            transition = _transition(storage, step)
+            storage.add_transition(transition)
+            transition.actor_observations["state"].fill_(1000)
+        storage.compute_value_targets()
+        batch = next(storage.mini_batch_generator(1, shuffle=False))
+        assert (batch["actor_observations"] is batch["critic_observations"]) is shared
+        assert torch.all(batch["actor_observations"]["state"] < 1000)
+        batches.append(batch)
+    torch.testing.assert_close(batches[0], batches[1], rtol=0, atol=0)
+
+
+def test_shared_observation_storage_rejects_distinct_trees_before_copy() -> None:
+    example = {"state": torch.zeros(2, 3)}
+    with pytest.raises(ValueError, match="same actor/critic example"):
+        DiffusionRolloutStorage(
+            2, 1, 1, example, (2,), augmented_critic_observation_example=dict(example),
+            share_actor_critic_observations=True,
+        )
+    storage = _make_storage(share_observations=True)
+    transition = _transition(storage, 0)
+    transition.critic_observations = dict(transition.actor_observations)
+    with pytest.raises(ValueError, match="same actor/critic transition"):
+        storage.add_transition(transition)
+    assert storage.step == 0
 
 
 def _transition(
