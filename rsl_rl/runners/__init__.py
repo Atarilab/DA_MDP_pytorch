@@ -7,5 +7,7 @@
 
 from .on_policy_runner import OnPolicyRunner, TrainingSummary  # noqa: I001
 from .distillation_runner import DistillationRunner
+from .upstream_on_policy_runner import OnPolicyRunner as UpstreamOnPolicyRunner
+from .upstream_distillation_runner import DistillationRunner as UpstreamDistillationRunner
 
-__all__ = ["DistillationRunner", "OnPolicyRunner", "TrainingSummary"]
+__all__ = ["DistillationRunner", "OnPolicyRunner", "TrainingSummary", "UpstreamOnPolicyRunner", "UpstreamDistillationRunner"]

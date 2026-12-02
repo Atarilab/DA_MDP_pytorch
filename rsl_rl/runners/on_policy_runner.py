@@ -21,10 +21,10 @@ from rsl_rl.algorithms import (
     DAMDPPPO,
     DAMDPREPPO,
     DAMDPWPO,
-    PPO,
     REPPO,
     DMERLMaxEntWPO,
 )
+from rsl_rl.algorithms.legacy_ppo import PPO
 from rsl_rl.algorithms.config_validation import (
     validate_critic_reward_normalization,
 )
@@ -47,9 +47,10 @@ from rsl_rl.modules import (
     resolve_rnd_config,
     resolve_symmetry_config,
 )
-from rsl_rl.storage import DiffusionRolloutStorage, RolloutStorage
-from rsl_rl.utils import resolve_obs_groups
-from rsl_rl.utils.logger import Logger
+from rsl_rl.storage import DiffusionRolloutStorage
+from rsl_rl.storage.legacy_rollout_storage import RolloutStorage
+from rsl_rl.utils.legacy_utils import resolve_obs_groups
+from rsl_rl.utils.legacy_logger import Logger
 from rsl_rl.utils.numerics import non_finite_tensor_description
 from rsl_rl.utils.performance import trusted_tensor_execution, validate_tensor_values
 from rsl_rl.utils.checkpoint_state import capture_rng_state, restore_rng_state
@@ -438,7 +439,23 @@ def build_run_semantics_metadata(
 
 
 class OnPolicyRunner:
-    """On-policy runner for training and evaluation of actor-critic methods."""
+    """Train DA-MDP policies or dispatch v5 actor/critic configs to upstream.
+
+    Existing ``policy`` configurations retain the DA-MDP runner, including its
+    checkpoint and episode-boundary semantics. Configurations with separate
+    ``actor`` and ``critic`` (or ``student`` and ``teacher``) models use RSL-RL v5.
+    """
+
+    def __new__(cls, env=None, train_cfg=None, *args, **kwargs):
+        if cls is OnPolicyRunner and train_cfg is not None:
+            model_keys = {"actor", "critic", "student", "teacher"}.intersection(train_cfg)
+            if "policy" in train_cfg and model_keys:
+                raise ValueError("Use either a DA-MDP 'policy' config or separate RSL-RL v5 models, not both.")
+            if "policy" not in train_cfg:
+                from .upstream_on_policy_runner import OnPolicyRunner as UpstreamOnPolicyRunner
+
+                return UpstreamOnPolicyRunner(env, train_cfg, *args, **kwargs)
+        return super().__new__(cls)
 
     def __init__(
         self,

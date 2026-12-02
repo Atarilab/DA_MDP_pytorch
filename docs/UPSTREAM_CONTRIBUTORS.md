@@ -30,13 +30,24 @@ Please keep the lists sorted alphabetically.
 ## Contributors
 
 * Bikram Pandit
+* Emilio Palma
 * Eric Vollenweider
 * Fabian Jenelten
+* Jichuan Hu
+* Kohei Sendai
 * Lorenzo Terenzi
+* Louis Le Lay
 * Marko Bjelonic
+* Markus Portugall
+* Masahiro Kubota
 * Matthijs van der Boon
 * Özhan Özen
 * Pascal Roth
+* Sanghyun Yun
+* Shantian Zhou
 * Shaoshu Su
+* Shiqi Ren
+* Yuguo Shan
+* Zeng Qingcheng
 * Zhang Chong
 * Ziqi Fan

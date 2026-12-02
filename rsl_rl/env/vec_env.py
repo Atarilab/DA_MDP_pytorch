@@ -76,6 +76,10 @@ class VecEnv(ABC):
 
         Returns:
             The observations from the environment.
+
+        The returned TensorDict and its tensors must remain unchanged until the
+        next transition has been copied into rollout storage. In particular,
+        the next ``step()`` must not overwrite these observation buffers.
         """
         raise NotImplementedError
 
@@ -98,7 +102,9 @@ class VecEnv(ABC):
             purpose, i.e., it maps the available observation groups to observation sets. The observation sets
             (keys of the `obs_groups` dictionary) currently used by rsl_rl are:
 
-            - "policy": Specified observation groups are used as input to the actor/student network.
+            - "actor": Input to the RSL-RL v5 actor model.
+            - "student": Input to the RSL-RL v5 student model.
+            - "policy": Input to the actor/student in existing DA-MDP configurations.
             - "critic": Specified observation groups are used as input to the critic network.
             - "teacher": Specified observation groups are used as input to the teacher network.
             - "rnd_state": Specified observation groups are used as input to the RND network.

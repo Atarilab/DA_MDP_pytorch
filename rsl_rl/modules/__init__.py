@@ -16,8 +16,23 @@ from .rnd import RandomNetworkDistillation, resolve_rnd_config
 from .student_teacher import StudentTeacher
 from .student_teacher_recurrent import StudentTeacherRecurrent
 from .symmetry import resolve_symmetry_config
+from .cnn import CNN
+from .distribution import BetaDistribution, Distribution, GaussianDistribution, HeteroscedasticGaussianDistribution
+from .mlp import MLP
+from .normalization import EmpiricalDiscountedVariationNormalization, EmpiricalNormalization
+from .rnn import RNN, HiddenState
 
 __all__ = [
+    "CNN",
+    "MLP",
+    "RNN",
+    "BetaDistribution",
+    "Distribution",
+    "EmpiricalDiscountedVariationNormalization",
+    "EmpiricalNormalization",
+    "GaussianDistribution",
+    "HeteroscedasticGaussianDistribution",
+    "HiddenState",
     "ActorCritic",
     "ActorCriticCNN",
     "ActorCriticRecurrent",

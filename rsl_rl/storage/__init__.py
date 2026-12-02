@@ -6,6 +6,7 @@
 """Implementation of transitions storage for RL-agent."""
 
 from .diffusion_rollout_storage import DiffusionRolloutStorage, DiffusionTransition
+from .legacy_rollout_storage import RolloutStorage as LegacyRolloutStorage
 from .rollout_storage import RolloutStorage
 
-__all__ = ["DiffusionRolloutStorage", "DiffusionTransition", "RolloutStorage"]
+__all__ = ["DiffusionRolloutStorage", "DiffusionTransition", "RolloutStorage", "LegacyRolloutStorage"]

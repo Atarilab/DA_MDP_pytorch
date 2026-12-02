@@ -7,14 +7,24 @@ from __future__ import annotations
 
 from tensordict import TensorDict
 
-from rsl_rl.algorithms import Distillation
+from rsl_rl.algorithms.legacy_distillation import Distillation
 from rsl_rl.modules import StudentTeacher, StudentTeacherRecurrent
 from rsl_rl.runners import OnPolicyRunner
-from rsl_rl.storage import RolloutStorage
+from rsl_rl.storage.legacy_rollout_storage import RolloutStorage
 
 
 class DistillationRunner(OnPolicyRunner):
     """Distillation runner for training and evaluation of teacher-student methods."""
+
+    def __new__(cls, env=None, train_cfg=None, *args, **kwargs):
+        if cls is DistillationRunner and train_cfg is not None:
+            if "policy" in train_cfg and {"actor", "critic", "student", "teacher"}.intersection(train_cfg):
+                raise ValueError("Use either a legacy 'policy' config or separate student/teacher models, not both.")
+            if "policy" not in train_cfg:
+                from .upstream_distillation_runner import DistillationRunner as UpstreamDistillationRunner
+
+                return UpstreamDistillationRunner(env, train_cfg, *args, **kwargs)
+        return super().__new__(cls)
 
     def learn(self, num_learning_iterations: int, init_at_random_ep_len: bool | None = None) -> None:
         # Check if teacher is loaded

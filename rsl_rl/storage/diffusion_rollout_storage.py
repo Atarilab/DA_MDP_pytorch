@@ -102,7 +102,7 @@ def diffusion_discount_factors(
     if mode == "environment_time":
         gammas = torch.where(
             final_env_step,
-            torch.as_tensor(gamma, device=final_env_step.device, dtype=dtype),
+            torch.full((), gamma, device=final_env_step.device, dtype=dtype),
             torch.ones((), device=final_env_step.device, dtype=dtype),
         )
         lambdas = torch.full(final_env_step.shape, gae_lambda, device=final_env_step.device, dtype=dtype)
@@ -185,6 +185,7 @@ class DiffusionRolloutStorage:
         gae_lambda: float = 0.95,
         discount_mode: str = "environment_time",
         store_forward_kernel_parameters: bool = False,
+        share_actor_critic_observations: bool = False,
         device: str | torch.device = "cpu",
     ) -> None:
         if num_envs < 1:
@@ -207,16 +208,29 @@ class DiffusionRolloutStorage:
         self.device = torch.device(device)
         if not isinstance(store_forward_kernel_parameters, bool):
             raise ValueError("`store_forward_kernel_parameters` must be a boolean.")
+        if not isinstance(share_actor_critic_observations, bool):
+            raise ValueError("`share_actor_critic_observations` must be a boolean.")
+        self.share_actor_critic_observations = share_actor_critic_observations
 
         critic_example = (
             augmented_actor_observation_example
             if augmented_critic_observation_example is None
             else augmented_critic_observation_example
         )
+        if self.share_actor_critic_observations and critic_example is not augmented_actor_observation_example:
+            raise ValueError("Shared observation storage requires the same actor/critic example object.")
         self.actor_observations = _allocate_tree(
             augmented_actor_observation_example, self.num_augmented_steps, self.num_envs, self.device
         )
-        self.critic_observations = _allocate_tree(critic_example, self.num_augmented_steps, self.num_envs, self.device)
+        # An augmented observation already contains both actor and critic state
+        # (including privileged observations and each normalization snapshot).
+        # Sharing is explicit so callers with genuinely distinct trees retain
+        # their independent buffers and validation.
+        self.critic_observations = (
+            self.actor_observations
+            if self.share_actor_critic_observations
+            else _allocate_tree(critic_example, self.num_augmented_steps, self.num_envs, self.device)
+        )
 
         scalar_shape = (self.num_augmented_steps, self.num_envs, 1)
         latent_buffer_shape = (self.num_augmented_steps, self.num_envs, *self.latent_shape)
@@ -390,8 +404,11 @@ class DiffusionRolloutStorage:
         critic_observations = (
             transition.actor_observations if transition.critic_observations is None else transition.critic_observations
         )
+        if self.share_actor_critic_observations and critic_observations is not transition.actor_observations:
+            raise ValueError("Shared observation storage requires the same actor/critic transition object.")
         _copy_tree_row(self.actor_observations, transition.actor_observations, self.step, self.num_envs)
-        _copy_tree_row(self.critic_observations, critic_observations, self.step, self.num_envs)
+        if not self.share_actor_critic_observations:
+            _copy_tree_row(self.critic_observations, critic_observations, self.step, self.num_envs)
         _copy_feature(self.raw_latents[self.step], transition.raw_latent, "raw_latent")
         _copy_feature(self.actions[self.step], transition.action, "action")
         _copy_feature(self.old_q_means[self.step], transition.old_q_mean, "old_q_mean")
@@ -672,7 +689,11 @@ class DiffusionRolloutStorage:
             raise ValueError(f"num_mini_batches must be in [1, {batch_size}].")
 
         flat_actor_obs = _flatten_tree(self.actor_observations, self.step)
-        flat_critic_obs = _flatten_tree(self.critic_observations, self.step)
+        flat_critic_obs = (
+            flat_actor_obs
+            if self.share_actor_critic_observations
+            else _flatten_tree(self.critic_observations, self.step)
+        )
         flat_fields = {
             "raw_latent": self.raw_latents[: self.step].flatten(0, 1),
             "action": self.actions[: self.step].flatten(0, 1),
@@ -764,9 +785,14 @@ class DiffusionRolloutStorage:
                 probability_batches,
                 strict=True,
             ):
+                actor_observations = _index_tree(flat_actor_obs, batch_indices)
                 batch = {
-                    "actor_observations": _index_tree(flat_actor_obs, batch_indices),
-                    "critic_observations": _index_tree(flat_critic_obs, batch_indices),
+                    "actor_observations": actor_observations,
+                    "critic_observations": (
+                        actor_observations
+                        if self.share_actor_critic_observations
+                        else _index_tree(flat_critic_obs, batch_indices)
+                    ),
                     **{name: tensor[batch_indices] for name, tensor in flat_fields.items()},
                     "flat_index": batch_indices,
                     "augmented_step_index": flat_steps[batch_indices],
@@ -882,7 +908,11 @@ def _batch_scalar(
     dtype: torch.dtype,
     name: str,
 ) -> torch.Tensor:
-    tensor = torch.as_tensor(value, device=device)
+    tensor = (
+        torch.full((), value, device=device)
+        if isinstance(value, (float, int, bool))
+        else torch.as_tensor(value, device=device)
+    )
     if tensor.numel() == 1:
         tensor = tensor.reshape(1, 1).expand(num_envs, 1)
     elif tensor.numel() == num_envs:

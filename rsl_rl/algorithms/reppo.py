@@ -17,7 +17,7 @@ from torch.distributions import Normal
 from rsl_rl.modules import ActorQ, ActorQCNN, ActorQRecurrent
 from rsl_rl.modules.rnd import RandomNetworkDistillation
 from rsl_rl.networks import DiscountedRewardStdNormalizer, TanhNormal
-from rsl_rl.storage import RolloutStorage
+from rsl_rl.storage.legacy_rollout_storage import RolloutStorage
 from rsl_rl.utils import string_to_callable
 
 from .config_validation import validate_critic_reward_normalization

@@ -28,6 +28,7 @@ def make_algorithm(
     steps: int = 3,
     loss: str = "hl_gauss",
     coefficient: float = 0.1,
+    cache_features: bool = False,
 ) -> tuple[DiffusionAlgorithmBase, TensorDict]:
     policy, storage, obs = _make_policy_and_storage(
         policy_class,
@@ -50,6 +51,8 @@ def make_algorithm(
         num_mini_batches=1,
         critic_loss_type=loss,
         critic_auxiliary_loss_coef=coefficient,
+        cache_auxiliary_features=cache_features,
+        auxiliary_feature_batch_size=5,
         desired_kl=0.05,
         kl_bound=0.05,
         normalize_rewards=False,
@@ -114,15 +117,19 @@ def features(
 @pytest.mark.parametrize(("algorithm_class", "policy_class"), ALGORITHMS)
 @pytest.mark.parametrize("steps", [1, 3])
 @pytest.mark.parametrize("loss", ["hl_gauss", "mse", "clipped_mse"])
+@pytest.mark.parametrize("cache_features", [False, True])
 def test_auxiliary_boundary_targets_use_observed_successors_and_frozen_critic(
     algorithm_class: type[DiffusionAlgorithmBase],
     policy_class: PolicyClass,
     steps: int,
     loss: str,
+    cache_features: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     torch.manual_seed(19)
-    algorithm, obs = make_algorithm(algorithm_class, policy_class, steps=steps, loss=loss)
+    algorithm, obs = make_algorithm(
+        algorithm_class, policy_class, steps=steps, loss=loss, cache_features=cache_features
+    )
     obs, bootstraps, _, source_observations = collect(algorithm, obs, monkeypatch)
     storage = algorithm.storage
     assert len(storage.auxiliary_successors) == 2
@@ -215,6 +222,7 @@ def test_auxiliary_boundary_targets_use_observed_successors_and_frozen_critic(
     assert storage.auxiliary_successors == []
     assert storage.auxiliary_successor_indices is None
     assert storage.auxiliary_successor_features is None
+    assert algorithm._auxiliary_feature_targets is None
 
 
 @pytest.mark.parametrize(("algorithm_class", "policy_class"), ALGORITHMS)
